@@ -3,7 +3,11 @@ use carapana_protocol::{Autonomy, WorkMode};
 
 pub mod approval;
 pub mod command_approval;
+pub mod completion;
 pub mod configuration;
+pub mod context_budget;
+pub mod context_compaction;
+pub mod doom_loop;
 pub mod intervention;
 pub mod provider;
 pub mod queue;

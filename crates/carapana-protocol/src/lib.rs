@@ -1,9 +1,11 @@
 //! Versioned contracts. No transport, authorization or task execution.
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
+use std::fmt;
 
 pub const PROTOCOL_VERSION: u16 = 3;
 pub const MAX_QUEUED_MESSAGE_BYTES: usize = 8 * 1024;
 pub const MAX_SELECTION_FIELD_BYTES: usize = 256;
+pub const MAX_QUEUE_ITEM_FRAGMENT_BYTES: usize = 4096;
 pub const MAX_WORKSPACE_PATH_BYTES: usize = 4 * 1024;
 
 fn version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
@@ -51,7 +53,7 @@ pub enum Autonomy {
 }
 
 /// Stored profile defaults. A profile describes selections, never permissions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub id: String,
@@ -63,8 +65,14 @@ pub struct Profile {
     pub variant: String,
 }
 
+impl fmt::Debug for Profile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Profile { fields: [redacted] }")
+    }
+}
+
 /// Captured selection is data, never a permission grant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     pub profile: String,
@@ -75,13 +83,25 @@ pub struct Selection {
     pub variant: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for Selection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Selection { fields: [redacted] }")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueuedMessage {
     pub id: String,
     pub text: String,
     pub origin: String,
     pub selection: Selection,
+}
+
+impl fmt::Debug for QueuedMessage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("QueuedMessage { fields: [redacted] }")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,11 +176,44 @@ pub struct ContractError {
 }
 
 /// Local daemon API for session creation, queueing, inspection, and attachment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DaemonRequest {
     ListSessions {},
     ListAttention {},
+    ListAttentionExtended {},
+    QueueTimeline {
+        session_id: String,
+        after_sequence: i64,
+    },
+    QueueIdentitiesPage {
+        session_id: String,
+        index: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_sequence: Option<i64>,
+        limit: u8,
+    },
+    QueueHeadIdentity {
+        session_id: String,
+    },
+    QueueItemIdentity {
+        session_id: String,
+        index: u64,
+        expected_sequence: i64,
+    },
+    QueueItemPage {
+        session_id: String,
+        index: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_sequence: Option<i64>,
+    },
+    QueueItemFragment {
+        session_id: String,
+        index: u64,
+        offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_sequence: Option<i64>,
+    },
     CreateSession {
         workspace_path: String,
     },
@@ -170,6 +223,25 @@ pub enum DaemonRequest {
         selection: Selection,
         origin: MessageOrigin,
     },
+    RemoveQueuedMessage {
+        session_id: String,
+        message_id: String,
+        expected_sequence: i64,
+    },
+    MoveQueuedMessage {
+        session_id: String,
+        message_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_message_id: Option<String>,
+        expected_sequence: i64,
+    },
+    EditQueuedMessage {
+        session_id: String,
+        message_id: String,
+        text: String,
+        selection: Selection,
+        expected_sequence: i64,
+    },
     HibernateSession {
         session_id: String,
     },
@@ -177,6 +249,9 @@ pub enum DaemonRequest {
         session_id: String,
     },
     ReviewWorkspace {
+        session_id: String,
+    },
+    InspectPauseReason {
         session_id: String,
     },
     AcknowledgeRecoveryPath {
@@ -192,7 +267,57 @@ pub enum DaemonRequest {
     EventsAfter {
         after_sequence: i64,
     },
+    EventsAfterWithQueueChanges {
+        after_sequence: i64,
+    },
+    EventsAfterWithQueueMoves {
+        after_sequence: i64,
+    },
+    EventsAfterWithQueueEdits {
+        after_sequence: i64,
+    },
+    EventsAfterWithPauseOutcomes {
+        after_sequence: i64,
+    },
     Detach {},
+}
+
+impl fmt::Debug for DaemonRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::ListSessions { .. } => "ListSessions",
+            Self::ListAttention { .. } => "ListAttention",
+            Self::ListAttentionExtended { .. } => "ListAttentionExtended",
+            Self::QueueTimeline { .. } => "QueueTimeline",
+            Self::QueueIdentitiesPage { .. } => "QueueIdentitiesPage",
+            Self::QueueHeadIdentity { .. } => "QueueHeadIdentity",
+            Self::QueueItemIdentity { .. } => "QueueItemIdentity",
+            Self::QueueItemPage { .. } => "QueueItemPage",
+            Self::QueueItemFragment { .. } => "QueueItemFragment",
+            Self::CreateSession { .. } => "CreateSession",
+            Self::EnqueueMessage { .. } => "EnqueueMessage",
+            Self::RemoveQueuedMessage { .. } => "RemoveQueuedMessage",
+            Self::MoveQueuedMessage { .. } => "MoveQueuedMessage",
+            Self::EditQueuedMessage { .. } => "EditQueuedMessage",
+            Self::HibernateSession { .. } => "HibernateSession",
+            Self::WakeSession { .. } => "WakeSession",
+            Self::ReviewWorkspace { .. } => "ReviewWorkspace",
+            Self::InspectPauseReason { .. } => "InspectPauseReason",
+            Self::AcknowledgeRecoveryPath { .. } => "AcknowledgeRecoveryPath",
+            Self::ResumeRecovered { .. } => "ResumeRecovered",
+            Self::Attach { .. } => "Attach",
+            Self::EventsAfter { .. } => "EventsAfter",
+            Self::EventsAfterWithQueueChanges { .. } => "EventsAfterWithQueueChanges",
+            Self::EventsAfterWithQueueMoves { .. } => "EventsAfterWithQueueMoves",
+            Self::EventsAfterWithQueueEdits { .. } => "EventsAfterWithQueueEdits",
+            Self::EventsAfterWithPauseOutcomes { .. } => "EventsAfterWithPauseOutcomes",
+            Self::Detach { .. } => "Detach",
+        };
+        formatter
+            .debug_struct(name)
+            .field("fields", &"[redacted]")
+            .finish()
+    }
 }
 
 /// Content-free result of listing sessions; it intentionally excludes prompts and secrets.
@@ -267,6 +392,9 @@ pub struct WorkspaceFileReview {
 #[serde(rename_all = "snake_case")]
 pub enum AttentionReason {
     RecoveryReview,
+    Failure,
+    ValidationIncomplete,
+    ApprovalPending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +442,109 @@ pub struct SessionEventBatch {
     pub has_more: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueAwareEventBatch {
+    pub events: Vec<QueueAwareEventRecord>,
+    pub next_sequence: i64,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueAwareEventRecord {
+    pub sequence: i64,
+    pub occurred_at_ms: i64,
+    pub event: QueueAwareEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueAwareEvent {
+    Existing { event: DaemonSessionEvent },
+    MessageRemoved { message_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueMoveEventBatch {
+    pub events: Vec<QueueMoveEventRecord>,
+    pub next_sequence: i64,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueMoveEventRecord {
+    pub sequence: i64,
+    pub occurred_at_ms: i64,
+    pub event: QueueMoveEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueMoveEvent {
+    Existing {
+        event: QueueAwareEvent,
+    },
+    MessageMoved {
+        message_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_message_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueEditEventBatch {
+    pub events: Vec<QueueEditEventRecord>,
+    pub next_sequence: i64,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueEditEventRecord {
+    pub sequence: i64,
+    pub occurred_at_ms: i64,
+    pub event: QueueEditEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueEditEvent {
+    Existing { event: QueueMoveEvent },
+    MessageEdited { message: QueuedMessage },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseOutcomeEventBatch {
+    pub events: Vec<PauseOutcomeEventRecord>,
+    pub next_sequence: i64,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseOutcomeEventRecord {
+    pub sequence: i64,
+    pub occurred_at_ms: i64,
+    pub event: PauseOutcomeEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PauseOutcomeEvent {
+    Existing {
+        event: QueueEditEvent,
+    },
+    PausedForOutcome {
+        message_id: String,
+        outcome: Outcome,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -348,6 +579,35 @@ pub enum DaemonErrorCode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DaemonResponse {
+    QueueTimeline {
+        batch: QueueTimelineBatch,
+    },
+    QueueIdentitiesPage {
+        result: QueueIdentitiesPageResult,
+    },
+    QueueItemIdentity {
+        result: QueueItemIdentityResult,
+    },
+    QueueItemFragment {
+        result: QueueItemFragmentResult,
+    },
+    QueueItemPage {
+        result: QueueItemPageResult,
+    },
+    QueueEdit {
+        result: QueueEditResult,
+    },
+    QueueMove {
+        result: QueueMoveResult,
+    },
+    QueueRemoval {
+        result: QueueRemovalResult,
+    },
+    PauseReason {
+        event_sequence: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<Outcome>,
+    },
     Sessions {
         sessions: Vec<SessionSummary>,
     },
@@ -380,6 +640,18 @@ pub enum DaemonResponse {
     Events {
         batch: Box<SessionEventBatch>,
     },
+    QueueAwareEvents {
+        batch: Box<QueueAwareEventBatch>,
+    },
+    QueueMoveEvents {
+        batch: Box<QueueMoveEventBatch>,
+    },
+    QueueEditEvents {
+        batch: Box<QueueEditEventBatch>,
+    },
+    PauseOutcomeEvents {
+        batch: Box<PauseOutcomeEventBatch>,
+    },
     Attached {
         snapshot: Box<SessionSnapshot>,
     },
@@ -389,6 +661,134 @@ pub enum DaemonResponse {
     Error {
         code: DaemonErrorCode,
     },
+}
+
+/// Event envelope metadata only; it contains no event payload or message identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueTimelineBatch {
+    pub events: Vec<QueueTimelineEntry>,
+    pub next_sequence: i64,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueTimelineEntry {
+    pub sequence: i64,
+    pub occurred_at_ms: i64,
+    pub event_type: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueIdentitiesPageResult {
+    Page {
+        event_sequence: i64,
+        index: u64,
+        message_ids: Vec<String>,
+        has_more: bool,
+    },
+    Conflict,
+    InvalidCursor,
+    IdentityTooLarge,
+}
+
+impl fmt::Debug for QueueIdentitiesPageResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("QueueIdentitiesPageResult([redacted])")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueItemIdentityResult {
+    Empty {
+        event_sequence: i64,
+    },
+    Found {
+        event_sequence: i64,
+        index: u64,
+        message_id: String,
+        has_more: bool,
+    },
+    Conflict,
+    InvalidCursor,
+    IdentityTooLarge,
+}
+
+impl fmt::Debug for QueueItemIdentityResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("QueueItemIdentityResult([redacted])")
+    }
+}
+
+/// One item at a session version; a conflict requires restarting from index zero.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueItemPageResult {
+    Page {
+        event_sequence: i64,
+        index: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<QueuedMessage>,
+        has_more: bool,
+    },
+    Conflict,
+    InvalidCursor,
+    ItemTooLarge,
+}
+
+/// Fragments contain consecutive bytes of the JSON-serialized queued message.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueItemFragmentResult {
+    Fragment {
+        event_sequence: i64,
+        index: u64,
+        offset: u64,
+        total_bytes: u64,
+        bytes: Vec<u8>,
+        has_more_items: bool,
+    },
+    NotQueued,
+    Conflict,
+    InvalidCursor,
+    ContentRejected,
+}
+
+impl fmt::Debug for QueueItemFragmentResult {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("QueueItemFragmentResult([redacted])")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueRemovalResult {
+    Removed { event_sequence: i64 },
+    Conflict,
+    NotQueued,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueMoveResult {
+    Moved { event_sequence: i64 },
+    Conflict,
+    NotQueued,
+    NoChange,
+    InvalidRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueEditResult {
+    Edited { event_sequence: i64 },
+    Conflict,
+    NotQueued,
+    NoChange,
+    InvalidRequest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

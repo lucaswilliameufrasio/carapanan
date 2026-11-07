@@ -46,12 +46,12 @@ impl WorkspaceFileSnapshot {
     }
 }
 
-#[derive(Debug)]
 pub enum WorkspaceFileWriteError {
     Workspace(WorkspaceMetadataError),
     InvalidRelativePath(PathBuf),
     UnsafePath(PathBuf),
     SensitivePath(PathBuf),
+    SensitiveContent,
     FileTooLarge(PathBuf),
     MetadataTooLarge(PathBuf),
     MetadataNotPreservable(PathBuf),
@@ -62,58 +62,53 @@ pub enum WorkspaceFileWriteError {
     CommitOutcomeUncertain(PathBuf),
 }
 
+impl fmt::Debug for WorkspaceFileWriteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("WorkspaceFileWriteError")
+            .field(&self.to_string())
+            .finish()
+    }
+}
+
 impl fmt::Display for WorkspaceFileWriteError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Workspace(error) => write!(formatter, "workspace validation failed: {error}"),
-            Self::InvalidRelativePath(path) => write!(
-                formatter,
-                "workspace write path must be relative and stay within the workspace: {}",
-                path.display()
-            ),
-            Self::UnsafePath(path) => write!(
-                formatter,
-                "refusing workspace write through an unsafe path: {}",
-                path.display()
-            ),
-            Self::SensitivePath(path) => write!(
-                formatter,
-                "refusing to write a sensitive workspace path: {}",
-                path.display()
-            ),
-            Self::FileTooLarge(path) => write!(
-                formatter,
-                "workspace write source or replacement exceeds 256 KiB: {}",
-                path.display()
-            ),
-            Self::MetadataTooLarge(path) => write!(
-                formatter,
-                "workspace file metadata exceeds the snapshot limit: {}",
-                path.display()
-            ),
-            Self::MetadataNotPreservable(path) => write!(
-                formatter,
-                "workspace file metadata cannot be preserved safely: {}",
-                path.display()
-            ),
+            Self::InvalidRelativePath(_) => formatter
+                .write_str("workspace write path must be relative and stay within the workspace"),
+            Self::UnsafePath(_) => {
+                formatter.write_str("refusing workspace write through an unsafe path")
+            }
+            Self::SensitivePath(_) => {
+                formatter.write_str("refusing to write a sensitive workspace path")
+            }
+            Self::SensitiveContent => {
+                formatter.write_str("workspace replacement contains protected private-key material")
+            }
+            Self::FileTooLarge(_) => {
+                formatter.write_str("workspace write source or replacement exceeds 256 KiB")
+            }
+            Self::MetadataTooLarge(_) => {
+                formatter.write_str("workspace file metadata exceeds the snapshot limit")
+            }
+            Self::MetadataNotPreservable(_) => {
+                formatter.write_str("workspace file metadata cannot be preserved safely")
+            }
             Self::SnapshotFromDifferentWorkspace => {
                 formatter.write_str("workspace file snapshot belongs to a different workspace")
             }
-            Self::Conflict(path) => write!(
+            Self::Conflict(_) => formatter.write_str("workspace file changed since its snapshot"),
+            Self::Changed(_) => {
+                formatter.write_str("workspace path changed while preparing the write")
+            }
+            Self::Io(error) => write!(
                 formatter,
-                "workspace file changed since its snapshot: {}",
-                path.display()
+                "workspace file replacement failed: {:?}",
+                error.kind()
             ),
-            Self::Changed(path) => write!(
-                formatter,
-                "workspace path changed while preparing the write: {}",
-                path.display()
-            ),
-            Self::Io(error) => write!(formatter, "workspace file replacement failed: {error}"),
-            Self::CommitOutcomeUncertain(path) => write!(
-                formatter,
-                "workspace file replacement may have committed; inspect before retrying: {}",
-                path.display()
+            Self::CommitOutcomeUncertain(_) => formatter.write_str(
+                "workspace file replacement may have committed; inspect before retrying",
             ),
         }
     }
@@ -123,7 +118,6 @@ impl Error for WorkspaceFileWriteError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Workspace(error) => Some(error),
-            Self::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -188,6 +182,9 @@ impl WorkspaceMetadata {
             return Err(WorkspaceFileWriteError::FileTooLarge(
                 relative_path.to_owned(),
             ));
+        }
+        if crate::sensitive_content::contains_private_key_pem_marker(replacement) {
+            return Err(WorkspaceFileWriteError::SensitiveContent);
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -254,6 +251,12 @@ fn read_file_snapshot_unix(
         || contents.len() as u64 != final_metadata.len()
     {
         return Err(WorkspaceFileReadError::Changed(relative_path.to_owned()));
+    }
+
+    if crate::sensitive_content::contains_private_key_pem_marker(&contents)
+        || attributes_contain_private_key_marker(&attributes_after)
+    {
+        return Err(WorkspaceFileReadError::SensitiveContent);
     }
 
     Ok(WorkspaceFileSnapshot {
@@ -763,10 +766,24 @@ fn map_directory_read_error(error: WorkspaceDirectoryReadError) -> WorkspaceFile
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ExtendedAttribute {
     name: Vec<u8>,
     value: Vec<u8>,
+}
+
+impl fmt::Debug for ExtendedAttribute {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ExtendedAttribute([redacted])")
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn attributes_contain_private_key_marker(attributes: &[ExtendedAttribute]) -> bool {
+    attributes.iter().any(|attribute| {
+        crate::sensitive_content::contains_private_key_pem_marker(&attribute.name)
+            || crate::sensitive_content::contains_private_key_pem_marker(&attribute.value)
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -974,6 +991,32 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn should_reject_private_key_replacement_before_creating_temporary_file() {
+        let directory = TestDirectory::new();
+        let workspace_path = directory.0.join("workspace");
+        fs::create_dir(&workspace_path).unwrap();
+        let file_path = workspace_path.join("notes.txt");
+        fs::write(&file_path, b"original").unwrap();
+        let workspace = WorkspaceMetadata::capture(&workspace_path).unwrap();
+        let snapshot = workspace.read_file_snapshot("notes.txt").unwrap();
+        for kind in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "] {
+            let replacement = format!("synthetic -----BEGIN {kind}PRIVATE KEY-----");
+            let result = workspace.replace_file_atomically(&snapshot, replacement.as_bytes());
+            assert!(matches!(
+                result,
+                Err(WorkspaceFileWriteError::SensitiveContent)
+            ));
+            assert_eq!(fs::read(&file_path).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&workspace_path).unwrap().count(), 1);
+        }
+        workspace
+            .replace_file_atomically(&snapshot, b"benign replacement")
+            .unwrap();
+        assert_eq!(fs::read(&file_path).unwrap(), b"benign replacement");
+    }
+
     #[cfg(unix)]
     #[test]
     fn should_not_overwrite_a_file_changed_since_its_snapshot() {
@@ -1178,5 +1221,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(value, b"synthetic attribute");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn snapshot_refuses_private_key_marker_in_extended_attribute_without_modifying_file() {
+        use rustix::{fd::AsFd, fs::fsetxattr};
+        use std::{fs::OpenOptions, os::unix::ffi::OsStrExt};
+
+        let directory = TestDirectory::new();
+        let workspace_path = directory.0.join("workspace");
+        fs::create_dir(&workspace_path).unwrap();
+        let file_path = workspace_path.join("file.txt");
+        fs::write(&file_path, b"ordinary file").unwrap();
+        let file = OpenOptions::new().read(true).open(&file_path).unwrap();
+        let attribute_name = std::ffi::OsStr::from_bytes(b"user.carapana-test");
+        let marker = b"-----BEGIN PRIVATE KEY-----synthetic";
+        fsetxattr(
+            file.as_fd(),
+            attribute_name,
+            marker,
+            rustix::fs::XattrFlags::empty(),
+        )
+        .unwrap();
+        let workspace = WorkspaceMetadata::capture(&workspace_path).unwrap();
+        assert!(matches!(
+            workspace.read_file_snapshot("file.txt"),
+            Err(crate::WorkspaceFileReadError::SensitiveContent)
+        ));
+        assert_eq!(fs::read(&file_path).unwrap(), b"ordinary file");
+        let mut value = Vec::with_capacity(marker.len());
+        rustix::fs::fgetxattr(
+            file.as_fd(),
+            attribute_name,
+            rustix::buffer::spare_capacity(&mut value),
+        )
+        .unwrap();
+        assert_eq!(value, marker);
+        assert_eq!(fs::read_dir(&workspace_path).unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn attribute_marker_checks_name_and_value_and_debug_redacts_them() {
+        for kind in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "] {
+            let marker = format!("-----BEGIN {kind}PRIVATE KEY-----").into_bytes();
+            for attribute in [
+                super::ExtendedAttribute {
+                    name: marker.clone(),
+                    value: b"ordinary".to_vec(),
+                },
+                super::ExtendedAttribute {
+                    name: b"ordinary".to_vec(),
+                    value: marker.clone(),
+                },
+            ] {
+                assert!(super::attributes_contain_private_key_marker(
+                    std::slice::from_ref(&attribute)
+                ));
+                assert_eq!(format!("{attribute:?}"), "ExtendedAttribute([redacted])");
+            }
+        }
+        assert!(!super::attributes_contain_private_key_marker(&[
+            super::ExtendedAttribute {
+                name: b"ordinary".to_vec(),
+                value: b"ordinary".to_vec(),
+            }
+        ]));
     }
 }

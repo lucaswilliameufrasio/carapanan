@@ -17,12 +17,23 @@ pub const MAX_WORKSPACE_FILE_HASH_BYTES: usize = 1024 * 1024;
 pub const MAX_WORKSPACE_FILE_READ_BYTES: usize = 256 * 1024;
 pub const MAX_WORKSPACE_DIRECTORY_READ_ENTRIES: usize = 50_000;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceMetadata {
     path_bytes: Vec<u8>,
     device: u64,
     inode: u64,
+}
+
+impl fmt::Debug for WorkspaceMetadata {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceMetadata")
+            .field("path", &"[redacted]")
+            .field("device", &self.device)
+            .field("inode", &self.inode)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,11 +59,21 @@ pub enum WorkspaceDirectoryEntryKind {
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceDirectoryEntry {
     pub name: OsString,
     pub kind: WorkspaceDirectoryEntryKind,
     identity: WorkspaceDirectoryIdentity,
+}
+
+impl fmt::Debug for WorkspaceDirectoryEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceDirectoryEntry")
+            .field("name", &"[redacted]")
+            .field("kind", &self.kind)
+            .finish()
+    }
 }
 
 impl WorkspaceDirectoryEntry {
@@ -71,7 +92,7 @@ pub struct WorkspaceDirectoryListing {
 
 /// Metadata and optional bounded SHA-256 evidence for one explicitly selected file.
 /// Neither metadata nor the digest authorizes resuming work.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceFileMetadata {
     relative_path_bytes: Vec<u8>,
@@ -87,6 +108,17 @@ pub struct WorkspaceFileMetadata {
     content_sha256: Option<String>,
 }
 
+impl fmt::Debug for WorkspaceFileMetadata {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceFileMetadata")
+            .field("path", &"[redacted]")
+            .field("size", &self.size)
+            .field("content_sha256", &"[redacted]")
+            .finish()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceFileValidationStatus {
@@ -99,10 +131,20 @@ pub enum WorkspaceFileValidationStatus {
     Unavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceFileValidation {
     pub relative_path: PathBuf,
     pub status: WorkspaceFileValidationStatus,
+}
+
+impl fmt::Debug for WorkspaceFileValidation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceFileValidation")
+            .field("relative_path", &"[redacted]")
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +152,6 @@ pub struct WorkspaceValidationReport {
     pub files: Vec<WorkspaceFileValidation>,
 }
 
-#[derive(Debug)]
 pub enum WorkspaceMetadataError {
     UnsupportedPlatform,
     InvalidPath(PathBuf),
@@ -119,24 +160,24 @@ pub enum WorkspaceMetadataError {
     Io(io::Error),
 }
 
-#[derive(Debug)]
 pub enum WorkspaceFileMetadataError {
     Workspace(WorkspaceMetadataError),
     InvalidRelativePath(PathBuf),
     UnsafePath(PathBuf),
     NotRegularFile(PathBuf),
     SensitivePath(PathBuf),
+    SensitiveContent,
     FileTooLarge(PathBuf),
     Changed(PathBuf),
     Io(io::Error),
 }
 
-#[derive(Debug)]
 pub enum WorkspaceFileReadError {
     Workspace(WorkspaceMetadataError),
     InvalidRelativePath(PathBuf),
     UnsafePath(PathBuf),
     SensitivePath(PathBuf),
+    SensitiveContent,
     NotRegularFile(PathBuf),
     FileTooLarge(PathBuf),
     MetadataTooLarge(PathBuf),
@@ -144,7 +185,6 @@ pub enum WorkspaceFileReadError {
     Io(io::Error),
 }
 
-#[derive(Debug)]
 pub enum WorkspaceDirectoryReadError {
     Workspace(WorkspaceMetadataError),
     InvalidRelativePath(PathBuf),
@@ -155,80 +195,75 @@ pub enum WorkspaceDirectoryReadError {
     Io(io::Error),
 }
 
+macro_rules! redacted_error_debug {
+    ($($error:ty),+ $(,)?) => {
+        $(impl fmt::Debug for $error {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.debug_tuple(stringify!($error)).field(&self.to_string()).finish()
+            }
+        })+
+    };
+}
+
+redacted_error_debug!(
+    WorkspaceMetadataError,
+    WorkspaceFileMetadataError,
+    WorkspaceFileReadError,
+    WorkspaceDirectoryReadError,
+);
+
 impl fmt::Display for WorkspaceMetadataError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedPlatform => {
                 formatter.write_str("workspace identity is supported on Unix platforms only")
             }
-            Self::InvalidPath(path) => {
-                write!(
-                    formatter,
-                    "workspace path must be absolute without parent traversal: {}",
-                    path.display()
-                )
+            Self::InvalidPath(_) => {
+                formatter.write_str("workspace path must be absolute without parent traversal")
             }
-            Self::UnsafePath(path) => write!(
+            Self::UnsafePath(_) => formatter
+                .write_str("refusing workspace path with a symlink or non-directory component"),
+            Self::IdentityChanged(_) => {
+                formatter.write_str("workspace directory identity changed since it was recorded")
+            }
+            Self::Io(error) => write!(
                 formatter,
-                "refusing workspace path with a symlink or non-directory component: {}",
-                path.display()
+                "workspace metadata check failed: {:?}",
+                error.kind()
             ),
-            Self::IdentityChanged(path) => write!(
-                formatter,
-                "workspace directory identity changed since it was recorded: {}",
-                path.display()
-            ),
-            Self::Io(error) => write!(formatter, "workspace metadata check failed: {error}"),
         }
     }
 }
 
-impl Error for WorkspaceMetadataError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+impl Error for WorkspaceMetadataError {}
 
 impl fmt::Display for WorkspaceFileMetadataError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Workspace(error) => write!(formatter, "workspace validation failed: {error}"),
-            Self::InvalidRelativePath(path) => write!(
-                formatter,
-                "workspace file path must be relative and stay within the workspace: {}",
-                path.display()
+            Self::InvalidRelativePath(_) => formatter
+                .write_str("workspace file path must be relative and stay within the workspace"),
+            Self::UnsafePath(_) => formatter.write_str(
+                "refusing workspace file path with a symlink or non-directory component",
             ),
-            Self::UnsafePath(path) => write!(
-                formatter,
-                "refusing workspace file path with a symlink or non-directory component: {}",
-                path.display()
-            ),
-            Self::NotRegularFile(path) => {
-                write!(
-                    formatter,
-                    "workspace path is not a regular file: {}",
-                    path.display()
-                )
+            Self::NotRegularFile(_) => formatter.write_str("workspace path is not a regular file"),
+            Self::SensitivePath(_) => {
+                formatter.write_str("refusing to read a sensitive workspace file for hashing")
             }
-            Self::SensitivePath(path) => write!(
+            Self::SensitiveContent => {
+                formatter.write_str("workspace file contains protected private-key material")
+            }
+            Self::FileTooLarge(_) => {
+                formatter.write_str("workspace file exceeds the 1 MiB hashing limit")
+            }
+            Self::Changed(_) => {
+                formatter.write_str("workspace file metadata changed since observation")
+            }
+            Self::Io(error) => write!(
                 formatter,
-                "refusing to read a sensitive workspace file for hashing: {}",
-                path.display()
+                "workspace file metadata check failed: {:?}",
+                error.kind()
             ),
-            Self::FileTooLarge(path) => write!(
-                formatter,
-                "workspace file exceeds the 1 MiB hashing limit: {}",
-                path.display()
-            ),
-            Self::Changed(path) => write!(
-                formatter,
-                "workspace file metadata changed since observation: {}",
-                path.display()
-            ),
-            Self::Io(error) => write!(formatter, "workspace file metadata check failed: {error}"),
         }
     }
 }
@@ -237,7 +272,6 @@ impl Error for WorkspaceFileMetadataError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Workspace(error) => Some(error),
-            Self::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -246,45 +280,27 @@ impl Error for WorkspaceFileMetadataError {
 impl fmt::Display for WorkspaceFileReadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SensitiveContent => formatter
+                .write_str("refusing workspace file containing protected private-key material"),
             Self::Workspace(error) => write!(formatter, "workspace validation failed: {error}"),
-            Self::InvalidRelativePath(path) => write!(
-                formatter,
-                "workspace file path must be relative and stay within the workspace: {}",
-                path.display()
+            Self::InvalidRelativePath(_) => formatter
+                .write_str("workspace file path must be relative and stay within the workspace"),
+            Self::UnsafePath(_) => formatter.write_str(
+                "refusing workspace file path with a symlink or non-directory component",
             ),
-            Self::UnsafePath(path) => write!(
-                formatter,
-                "refusing workspace file path with a symlink or non-directory component: {}",
-                path.display()
-            ),
-            Self::SensitivePath(path) => write!(
-                formatter,
-                "refusing to read a sensitive workspace file: {}",
-                path.display()
-            ),
-            Self::NotRegularFile(path) => {
-                write!(
-                    formatter,
-                    "workspace path is not a regular file: {}",
-                    path.display()
-                )
+            Self::SensitivePath(_) => {
+                formatter.write_str("refusing to read a sensitive workspace file")
             }
-            Self::FileTooLarge(path) => write!(
-                formatter,
-                "workspace file exceeds the configured read limit (maximum 256 KiB): {}",
-                path.display()
-            ),
-            Self::MetadataTooLarge(path) => write!(
-                formatter,
-                "workspace file metadata exceeds the configured snapshot limit: {}",
-                path.display()
-            ),
-            Self::Changed(path) => write!(
-                formatter,
-                "workspace file changed while it was being read: {}",
-                path.display()
-            ),
-            Self::Io(error) => write!(formatter, "workspace file read failed: {error}"),
+            Self::NotRegularFile(_) => formatter.write_str("workspace path is not a regular file"),
+            Self::FileTooLarge(_) => formatter
+                .write_str("workspace file exceeds the configured read limit (maximum 256 KiB)"),
+            Self::MetadataTooLarge(_) => {
+                formatter.write_str("workspace file metadata exceeds the configured snapshot limit")
+            }
+            Self::Changed(_) => {
+                formatter.write_str("workspace file changed while it was being read")
+            }
+            Self::Io(error) => write!(formatter, "workspace file read failed: {:?}", error.kind()),
         }
     }
 }
@@ -293,7 +309,6 @@ impl Error for WorkspaceFileReadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Workspace(error) => Some(error),
-            Self::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -303,34 +318,24 @@ impl fmt::Display for WorkspaceDirectoryReadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Workspace(error) => write!(formatter, "workspace validation failed: {error}"),
-            Self::InvalidRelativePath(path) => write!(
-                formatter,
-                "workspace directory path must be relative and stay within the workspace: {}",
-                path.display()
+            Self::InvalidRelativePath(_) => formatter.write_str(
+                "workspace directory path must be relative and stay within the workspace",
             ),
-            Self::UnsafePath(path) => write!(
-                formatter,
-                "refusing workspace directory path with a symlink or non-directory component: {}",
-                path.display()
+            Self::UnsafePath(_) => formatter.write_str(
+                "refusing workspace directory path with a symlink or non-directory component",
             ),
-            Self::SensitivePath(path) => write!(
-                formatter,
-                "refusing to inspect a sensitive workspace directory: {}",
-                path.display()
-            ),
-            Self::NotDirectory(path) => {
-                write!(
-                    formatter,
-                    "workspace path is not a directory: {}",
-                    path.display()
-                )
+            Self::SensitivePath(_) => {
+                formatter.write_str("refusing to inspect a sensitive workspace directory")
             }
-            Self::Changed(path) => write!(
+            Self::NotDirectory(_) => formatter.write_str("workspace path is not a directory"),
+            Self::Changed(_) => {
+                formatter.write_str("workspace directory changed while it was being read")
+            }
+            Self::Io(error) => write!(
                 formatter,
-                "workspace directory changed while it was being read: {}",
-                path.display()
+                "workspace directory read failed: {:?}",
+                error.kind()
             ),
-            Self::Io(error) => write!(formatter, "workspace directory read failed: {error}"),
         }
     }
 }
@@ -339,7 +344,6 @@ impl Error for WorkspaceDirectoryReadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Workspace(error) => Some(error),
-            Self::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -515,6 +519,10 @@ impl WorkspaceMetadata {
                 return Err(WorkspaceFileReadError::Changed(relative_path.to_owned()));
             }
 
+            if crate::sensitive_content::contains_private_key_pem_marker(&contents) {
+                return Err(WorkspaceFileReadError::SensitiveContent);
+            }
+
             Ok(contents)
         }
         #[cfg(not(unix))]
@@ -656,6 +664,7 @@ impl WorkspaceFileMetadata {
             let mut hasher = Sha256::new();
             let mut total_read = 0_usize;
             let mut buffer = [0_u8; 8192];
+            let mut markers = crate::sensitive_content::PrivateKeyMarkerStream::default();
             loop {
                 let remaining = MAX_WORKSPACE_FILE_HASH_BYTES.saturating_sub(total_read);
                 if remaining == 0 {
@@ -669,6 +678,10 @@ impl WorkspaceFileMetadata {
                     break;
                 }
                 total_read = total_read.saturating_add(bytes_read);
+                markers.scan(&buffer[..bytes_read]);
+                if markers.detected() {
+                    return Err(WorkspaceFileMetadataError::SensitiveContent);
+                }
                 hasher.update(&buffer[..bytes_read]);
             }
 
@@ -769,6 +782,9 @@ fn is_sensitive_path(path: &Path) -> bool {
         let Component::Normal(name) = component else {
             continue;
         };
+        if crate::sensitive_content::contains_private_key_pem_marker(name.as_encoded_bytes()) {
+            return true;
+        }
         let name = name.to_string_lossy().to_lowercase();
         if name == ".ssh"
             || name == ".aws"
@@ -778,19 +794,25 @@ fn is_sensitive_path(path: &Path) -> bool {
             || name.contains("credential")
             || matches!(
                 name.as_str(),
-                ".npmrc" | ".pypirc" | ".netrc" | "id_rsa" | "id_ed25519" | "kubeconfig"
+                ".npmrc"
+                    | ".pypirc"
+                    | ".netrc"
+                    | "id_rsa"
+                    | "id_ed25519"
+                    | "id_dsa"
+                    | "id_ecdsa"
+                    | "kubeconfig"
             )
             || name.ends_with(".tfstate")
             || name.ends_with(".tfstate.backup")
+            || name.ends_with(".pem")
+            || name.ends_with(".key")
         {
             return true;
         }
     }
 
-    let extension = path
-        .extension()
-        .map(|value| value.to_string_lossy().to_lowercase());
-    matches!(extension.as_deref(), Some("pem" | "key"))
+    false
 }
 
 #[cfg(unix)]
@@ -1214,6 +1236,7 @@ fn map_workspace_file_read_metadata_error(
         WorkspaceFileMetadataError::SensitivePath(path) => {
             WorkspaceFileReadError::SensitivePath(path)
         }
+        WorkspaceFileMetadataError::SensitiveContent => WorkspaceFileReadError::SensitiveContent,
         WorkspaceFileMetadataError::FileTooLarge(path) => {
             WorkspaceFileReadError::FileTooLarge(path)
         }
@@ -1297,6 +1320,136 @@ mod tests {
     };
 
     struct TestDirectory(PathBuf);
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_metadata_debug_does_not_expose_path_bytes_or_fingerprints() {
+        let directory = TestDirectory::new();
+        let marker = "synthetic-private-name";
+        let root = directory.0.join(marker);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(marker), b"synthetic data").unwrap();
+        let workspace = WorkspaceMetadata::capture(&root).unwrap();
+        let metadata = workspace.observe_file_with_hash(marker).unwrap();
+        let listing = workspace
+            .read_directory_with_limit("", &workspace.directory_identity(), 10)
+            .unwrap();
+        let byte_marker = format!("{:?}", marker.as_bytes());
+        let validation = super::WorkspaceFileValidation {
+            relative_path: PathBuf::from(marker),
+            status: super::WorkspaceFileValidationStatus::Changed,
+        };
+        for output in [
+            format!("{workspace:?}"),
+            format!("{metadata:?}"),
+            format!("{listing:?}"),
+            format!("{validation:?}"),
+        ] {
+            assert!(!output.contains(marker));
+            assert!(!output.contains(&byte_marker));
+        }
+        assert!(!format!("{metadata:?}").contains(metadata.content_sha256().unwrap()));
+        assert_eq!(metadata.relative_path(), PathBuf::from(marker));
+        assert_eq!(listing.entries[0].name, marker);
+        assert_eq!(
+            serde_json::from_str::<WorkspaceMetadata>(&serde_json::to_string(&workspace).unwrap())
+                .unwrap(),
+            workspace
+        );
+    }
+
+    #[test]
+    fn workspace_errors_never_expose_paths_or_io_messages_in_diagnostics() {
+        use crate::WorkspaceFileWriteError as WriteError;
+        use std::error::Error;
+        let marker = "synthetic-private-path-\u{1b}-\u{202e}";
+        let path = PathBuf::from(marker);
+        let io_error = || std::io::Error::other(marker);
+        let errors: Vec<Box<dyn Error>> = vec![
+            Box::new(WorkspaceMetadataError::InvalidPath(path.clone())),
+            Box::new(WorkspaceMetadataError::UnsafePath(path.clone())),
+            Box::new(WorkspaceMetadataError::IdentityChanged(path.clone())),
+            Box::new(WorkspaceMetadataError::Io(io_error())),
+            Box::new(WorkspaceFileMetadataError::Workspace(
+                WorkspaceMetadataError::Io(io_error()),
+            )),
+            Box::new(WorkspaceFileMetadataError::InvalidRelativePath(
+                path.clone(),
+            )),
+            Box::new(WorkspaceFileMetadataError::UnsafePath(path.clone())),
+            Box::new(WorkspaceFileMetadataError::NotRegularFile(path.clone())),
+            Box::new(WorkspaceFileMetadataError::SensitivePath(path.clone())),
+            Box::new(WorkspaceFileMetadataError::FileTooLarge(path.clone())),
+            Box::new(WorkspaceFileMetadataError::Changed(path.clone())),
+            Box::new(WorkspaceFileMetadataError::Io(io_error())),
+            Box::new(WorkspaceFileReadError::Workspace(
+                WorkspaceMetadataError::InvalidPath(path.clone()),
+            )),
+            Box::new(WorkspaceFileReadError::InvalidRelativePath(path.clone())),
+            Box::new(WorkspaceFileReadError::UnsafePath(path.clone())),
+            Box::new(WorkspaceFileReadError::SensitivePath(path.clone())),
+            Box::new(WorkspaceFileReadError::NotRegularFile(path.clone())),
+            Box::new(WorkspaceFileReadError::FileTooLarge(path.clone())),
+            Box::new(WorkspaceFileReadError::MetadataTooLarge(path.clone())),
+            Box::new(WorkspaceFileReadError::Changed(path.clone())),
+            Box::new(WorkspaceFileReadError::Io(io_error())),
+            Box::new(WorkspaceDirectoryReadError::Workspace(
+                WorkspaceMetadataError::Io(io_error()),
+            )),
+            Box::new(WorkspaceDirectoryReadError::InvalidRelativePath(
+                path.clone(),
+            )),
+            Box::new(WorkspaceDirectoryReadError::UnsafePath(path.clone())),
+            Box::new(WorkspaceDirectoryReadError::SensitivePath(path.clone())),
+            Box::new(WorkspaceDirectoryReadError::NotDirectory(path.clone())),
+            Box::new(WorkspaceDirectoryReadError::Changed(path.clone())),
+            Box::new(WorkspaceDirectoryReadError::Io(io_error())),
+            Box::new(WriteError::Workspace(
+                WorkspaceMetadataError::Io(io_error()),
+            )),
+            Box::new(WriteError::InvalidRelativePath(path.clone())),
+            Box::new(WriteError::UnsafePath(path.clone())),
+            Box::new(WriteError::SensitivePath(path.clone())),
+            Box::new(WriteError::FileTooLarge(path.clone())),
+            Box::new(WriteError::MetadataTooLarge(path.clone())),
+            Box::new(WriteError::MetadataNotPreservable(path.clone())),
+            Box::new(WriteError::Conflict(path.clone())),
+            Box::new(WriteError::Changed(path.clone())),
+            Box::new(WriteError::CommitOutcomeUncertain(path)),
+            Box::new(WriteError::Io(io_error())),
+        ];
+        for error in errors {
+            let mut current: Option<&dyn Error> = Some(error.as_ref());
+            while let Some(cause) = current {
+                for rendered in [format!("{cause:?}"), format!("{cause}")] {
+                    assert!(!rendered.contains("synthetic-private-path"));
+                    assert!(!rendered.contains('\u{1b}'));
+                    assert!(!rendered.contains('\u{202e}'));
+                }
+                current = cause.source();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_sensitive_path_error_hides_name_but_preserves_structured_path_and_file() {
+        use std::error::Error;
+        let directory = TestDirectory::new();
+        let root = directory.0.join("workspace");
+        fs::create_dir(&root).unwrap();
+        let name = "-----BEGIN PRIVATE KEY-----synthetic";
+        fs::write(root.join(name), b"ordinary fixture").unwrap();
+        let workspace = WorkspaceMetadata::capture(&root).unwrap();
+        let error = workspace.read_file(name).unwrap_err();
+        assert!(
+            matches!(&error, WorkspaceFileReadError::SensitivePath(path) if path == &PathBuf::from(name))
+        );
+        assert!(!format!("{error:?}").contains(name));
+        assert!(!error.to_string().contains(name));
+        assert!(error.source().is_none());
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"ordinary fixture");
+    }
 
     impl TestDirectory {
         fn new() -> Self {
@@ -1593,6 +1746,8 @@ mod tests {
         fs::write(workspace.join("my-secret-notes.txt"), b"private test data").unwrap();
         fs::write(workspace.join("service.pem"), b"private test data").unwrap();
         fs::write(workspace.join("service.key"), b"private test data").unwrap();
+        fs::write(workspace.join("id_dsa"), b"synthetic fixture").unwrap();
+        fs::write(workspace.join("id_ecdsa"), b"synthetic fixture").unwrap();
         fs::write(
             workspace.join("notes.txt"),
             vec![b'x'; super::MAX_WORKSPACE_FILE_HASH_BYTES + 1],
@@ -1612,6 +1767,8 @@ mod tests {
             "my-secret-notes.txt",
             "service.pem",
             "service.key",
+            "id_dsa",
+            "id_ecdsa",
         ] {
             assert!(matches!(
                 workspace_metadata.observe_file_with_hash(sensitive_path),
@@ -1657,6 +1814,9 @@ mod tests {
         fs::write(workspace.join("terraform.tfstate"), b"state").unwrap();
         fs::write(workspace.join("id_rsa"), b"private key").unwrap();
         fs::write(workspace.join("id_ed25519"), b"private key").unwrap();
+        fs::write(workspace.join("id_dsa"), b"synthetic fixture").unwrap();
+        fs::write(workspace.join("id_ecdsa"), b"synthetic fixture").unwrap();
+        fs::write(workspace.join("id_ecdsa.pub"), b"synthetic public fixture").unwrap();
         fs::write(workspace.join("service.pem"), b"private key").unwrap();
         fs::write(workspace.join("service.key"), b"private key").unwrap();
         fs::create_dir(workspace.join("directory")).unwrap();
@@ -1679,6 +1839,10 @@ mod tests {
         assert_eq!(
             workspace_metadata.read_file("src/main.rs").unwrap(),
             b"fn main() {}\n"
+        );
+        assert_eq!(
+            workspace_metadata.read_file("id_ecdsa.pub").unwrap(),
+            b"synthetic public fixture"
         );
         assert!(matches!(
             workspace_metadata.read_file("../external.txt"),
@@ -1732,6 +1896,8 @@ mod tests {
             "terraform.tfstate",
             "id_rsa",
             "id_ed25519",
+            "id_dsa",
+            "id_ecdsa",
             "service.pem",
             "service.key",
             ".aws/credentials",
@@ -1741,6 +1907,80 @@ mod tests {
                 Err(WorkspaceFileReadError::SensitivePath(_))
             ));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_refuse_files_below_sensitive_extension_directories() {
+        let directory = TestDirectory::new();
+        let root = directory.0.join("workspace");
+        fs::create_dir(&root).unwrap();
+        for name in ["private.KEY", "certificate.PEM"] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("notes.txt"), b"synthetic content").unwrap();
+        }
+        let workspace = WorkspaceMetadata::capture(&root).unwrap();
+        for path in ["private.KEY/notes.txt", "certificate.PEM/notes.txt"] {
+            assert!(matches!(
+                workspace.read_file(path),
+                Err(WorkspaceFileReadError::SensitivePath(_))
+            ));
+            assert!(matches!(
+                workspace.observe_file_with_hash(path),
+                Err(WorkspaceFileMetadataError::SensitivePath(_))
+            ));
+            assert!(workspace.read_file_snapshot(path).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_treat_private_key_marker_in_non_utf8_path_components_as_sensitive() {
+        use std::os::unix::ffi::OsStringExt;
+        for kind in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "] {
+            let mut name = format!("-----BEGIN {kind}PRIVATE KEY-----").into_bytes();
+            name.push(0xff);
+            let path = PathBuf::from(std::ffi::OsString::from_vec(name)).join("file.txt");
+            assert!(super::is_sensitive_path(&path));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_block_private_key_markers_in_ordinary_named_files_before_returning_bytes() {
+        let directory = TestDirectory::new();
+        let root = directory.0.join("workspace");
+        fs::create_dir(&root).unwrap();
+        let workspace = WorkspaceMetadata::capture(&root).unwrap();
+        for (index, kind) in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "]
+            .iter()
+            .enumerate()
+        {
+            let filename = format!("file-{index}.txt");
+            let mut content = vec![0xff];
+            content.extend_from_slice(format!("-----BEGIN {kind}PRIVATE KEY-----").as_bytes());
+            fs::write(root.join(&filename), content).unwrap();
+            assert!(matches!(
+                workspace.read_file(&filename),
+                Err(WorkspaceFileReadError::SensitiveContent)
+            ));
+            assert!(matches!(
+                workspace.read_file_snapshot(&filename),
+                Err(WorkspaceFileReadError::SensitiveContent)
+            ));
+        }
+        fs::write(root.join("public.txt"), b"ordinary synthetic contents").unwrap();
+        assert_eq!(
+            workspace.read_file("public.txt").unwrap(),
+            b"ordinary synthetic contents"
+        );
+        assert_eq!(
+            workspace
+                .read_file_snapshot("public.txt")
+                .unwrap()
+                .contents(),
+            b"ordinary synthetic contents"
+        );
     }
 
     #[cfg(unix)]

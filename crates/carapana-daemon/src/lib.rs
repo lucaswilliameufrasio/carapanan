@@ -33,8 +33,37 @@ use carapana_storage::{
     StoredSessionStatus, UserDatabaseError, WorkspaceFileValidationStatus, WorkspaceMetadata,
 };
 
+// Leaves more than 4 KiB for the fixed response envelope within the 64 KiB IPC frame.
+const IDENTITY_PAGE_JSON_BUDGET: usize = 60 * 1024;
+
+struct BoundedJsonCounter {
+    bytes: usize,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedJsonCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let Some(total) = self.bytes.checked_add(bytes.len()) else {
+            return Err(std::io::Error::other("identity page budget exceeded"));
+        };
+        if total > self.limit {
+            return Err(std::io::Error::other("identity page budget exceeded"));
+        }
+        self.bytes = total;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
-pub use ipc::{IpcAttachment, IpcError, IpcServer, request as ipc_request};
+pub use ipc::{
+    IpcAttachment, IpcError, IpcServer, QueueIdentitiesRead, QueueIdentitiesReadError,
+    QueueItemRead, QueueItemReadError, read_queue_identities_page, read_queue_item,
+    request as ipc_request,
+};
 #[cfg(target_os = "linux")]
 pub use process::{AdmittedSandboxError, AdmittedSandboxProposal, SandboxPreparationSpec};
 #[cfg(unix)]
@@ -114,6 +143,290 @@ impl DaemonRuntime {
     /// Handle a one-shot request. Attach/detach are handled by persistent IPC connections.
     pub fn handle(&mut self, request: Envelope<DaemonRequest>) -> Envelope<DaemonResponse> {
         let response = match request.payload {
+            DaemonRequest::QueueTimeline {
+                session_id,
+                after_sequence,
+            } => {
+                match self
+                    .registry
+                    .session_events_after(&session_id, after_sequence, 16)
+                {
+                    Ok((records, next_sequence, has_more)) => {
+                        let events = records
+                            .into_iter()
+                            .map(|record| carapana_protocol::QueueTimelineEntry {
+                                sequence: record.sequence,
+                                occurred_at_ms: record.occurred_at_ms,
+                                event_type: record.event.event_type().to_owned(),
+                            })
+                            .collect();
+                        DaemonResponse::QueueTimeline {
+                            batch: carapana_protocol::QueueTimelineBatch {
+                                events,
+                                next_sequence,
+                                has_more,
+                            },
+                        }
+                    }
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(SessionStoreError::InvalidEventCursor) => DaemonResponse::Error {
+                        code: DaemonErrorCode::InvalidEventCursor,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::QueueIdentitiesPage {
+                session_id,
+                index,
+                expected_sequence,
+                limit,
+            } => {
+                use carapana_protocol::QueueIdentitiesPageResult as Page;
+                let result = usize::try_from(index)
+                    .map_err(|_| SessionStoreError::InvalidEventCursor)
+                    .and_then(|start| {
+                        self.registry.queue_identities_at(
+                            &session_id,
+                            start,
+                            expected_sequence,
+                            usize::from(limit),
+                        )
+                    });
+                match result {
+                    Ok((event_sequence, ids, mut has_more)) => {
+                        let mut bounded = Vec::new();
+                        let mut used = 0usize;
+                        for id in ids {
+                            let mut counter = BoundedJsonCounter {
+                                bytes: 0,
+                                limit: IDENTITY_PAGE_JSON_BUDGET
+                                    .saturating_sub(used)
+                                    .saturating_sub(1),
+                            };
+                            if serde_json::to_writer(&mut counter, &id).is_err() {
+                                if bounded.is_empty() {
+                                    return Envelope::new(DaemonResponse::QueueIdentitiesPage {
+                                        result: Page::IdentityTooLarge,
+                                    });
+                                }
+                                has_more = true;
+                                break;
+                            }
+                            used += counter.bytes + 1;
+                            bounded.push(id);
+                        }
+                        DaemonResponse::QueueIdentitiesPage {
+                            result: Page::Page {
+                                event_sequence,
+                                index,
+                                message_ids: bounded,
+                                has_more,
+                            },
+                        }
+                    }
+                    Err(SessionStoreError::QueueVersionConflict) => {
+                        DaemonResponse::QueueIdentitiesPage {
+                            result: Page::Conflict,
+                        }
+                    }
+                    Err(SessionStoreError::InvalidEventCursor) => {
+                        DaemonResponse::QueueIdentitiesPage {
+                            result: Page::InvalidCursor,
+                        }
+                    }
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::QueueHeadIdentity { session_id } => {
+                use carapana_protocol::QueueItemIdentityResult as Identity;
+                match self.registry.queue_item_at(&session_id, 0, None) {
+                    Ok((event_sequence, Some(item), has_more)) => {
+                        DaemonResponse::QueueItemIdentity {
+                            result: Identity::Found {
+                                event_sequence,
+                                index: 0,
+                                message_id: item.id,
+                                has_more,
+                            },
+                        }
+                    }
+                    Ok((event_sequence, None, false)) => DaemonResponse::QueueItemIdentity {
+                        result: Identity::Empty { event_sequence },
+                    },
+                    Ok(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::QueueItemIdentity {
+                session_id,
+                index,
+                expected_sequence,
+            } => {
+                use carapana_protocol::QueueItemIdentityResult as Identity;
+                let result = usize::try_from(index)
+                    .map_err(|_| SessionStoreError::InvalidEventCursor)
+                    .and_then(|index| {
+                        self.registry
+                            .queue_item_at(&session_id, index, Some(expected_sequence))
+                    });
+                match result {
+                    Ok((event_sequence, Some(item), has_more)) => {
+                        DaemonResponse::QueueItemIdentity {
+                            result: Identity::Found {
+                                event_sequence,
+                                index,
+                                message_id: item.id,
+                                has_more,
+                            },
+                        }
+                    }
+                    Ok(_) | Err(SessionStoreError::InvalidEventCursor) => {
+                        DaemonResponse::QueueItemIdentity {
+                            result: Identity::InvalidCursor,
+                        }
+                    }
+                    Err(SessionStoreError::QueueVersionConflict) => {
+                        DaemonResponse::QueueItemIdentity {
+                            result: Identity::Conflict,
+                        }
+                    }
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::QueueItemFragment {
+                session_id,
+                index,
+                offset,
+                expected_sequence,
+            } => {
+                use carapana_protocol::QueueItemFragmentResult as Fragment;
+                let result = if offset > 0 && expected_sequence.is_none() {
+                    Err(SessionStoreError::InvalidEventCursor)
+                } else {
+                    usize::try_from(index)
+                        .map_err(|_| SessionStoreError::InvalidEventCursor)
+                        .and_then(|index| {
+                            self.registry
+                                .queue_item_at(&session_id, index, expected_sequence)
+                        })
+                };
+                match result {
+                    Ok((event_sequence, Some(item), has_more_items)) => {
+                        match serde_json::to_vec(&item) {
+                            Ok(encoded)
+                                if carapana_storage::contains_private_key_pem_marker(&encoded) =>
+                            {
+                                DaemonResponse::QueueItemFragment {
+                                    result: Fragment::ContentRejected,
+                                }
+                            }
+                            Ok(encoded) => {
+                                let start = usize::try_from(offset).ok();
+                                match start.filter(|start| *start < encoded.len()) {
+                                    Some(start) => {
+                                        let end = start
+                                            .saturating_add(
+                                                carapana_protocol::MAX_QUEUE_ITEM_FRAGMENT_BYTES,
+                                            )
+                                            .min(encoded.len());
+                                        DaemonResponse::QueueItemFragment {
+                                            result: Fragment::Fragment {
+                                                event_sequence,
+                                                index,
+                                                offset,
+                                                total_bytes: encoded.len() as u64,
+                                                bytes: encoded[start..end].to_vec(),
+                                                has_more_items,
+                                            },
+                                        }
+                                    }
+                                    None => DaemonResponse::QueueItemFragment {
+                                        result: Fragment::InvalidCursor,
+                                    },
+                                }
+                            }
+                            Err(_) => DaemonResponse::Error {
+                                code: DaemonErrorCode::StorageUnavailable,
+                            },
+                        }
+                    }
+                    Ok((_, None, _)) if offset == 0 => DaemonResponse::QueueItemFragment {
+                        result: Fragment::NotQueued,
+                    },
+                    Ok(_) | Err(SessionStoreError::InvalidEventCursor) => {
+                        DaemonResponse::QueueItemFragment {
+                            result: Fragment::InvalidCursor,
+                        }
+                    }
+                    Err(SessionStoreError::QueueVersionConflict) => {
+                        DaemonResponse::QueueItemFragment {
+                            result: Fragment::Conflict,
+                        }
+                    }
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::QueueItemPage {
+                session_id,
+                index,
+                expected_sequence,
+            } => {
+                use carapana_protocol::QueueItemPageResult;
+                let result = usize::try_from(index)
+                    .map_err(|_| SessionStoreError::InvalidEventCursor)
+                    .and_then(|index| {
+                        self.registry
+                            .queue_item_at(&session_id, index, expected_sequence)
+                    });
+                match result {
+                    Ok((event_sequence, item, has_more)) => DaemonResponse::QueueItemPage {
+                        result: QueueItemPageResult::Page {
+                            event_sequence,
+                            index,
+                            item,
+                            has_more,
+                        },
+                    },
+                    Err(SessionStoreError::QueueVersionConflict) => DaemonResponse::QueueItemPage {
+                        result: QueueItemPageResult::Conflict,
+                    },
+                    Err(SessionStoreError::InvalidEventCursor) => DaemonResponse::QueueItemPage {
+                        result: QueueItemPageResult::InvalidCursor,
+                    },
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
             DaemonRequest::ListSessions {} => match self.sessions() {
                 Ok(sessions) => DaemonResponse::Sessions {
                     sessions: sessions
@@ -143,6 +456,135 @@ impl DaemonRuntime {
                 },
                 Err(code) => DaemonResponse::Error { code },
             },
+            DaemonRequest::RemoveQueuedMessage {
+                session_id,
+                message_id,
+                expected_sequence,
+            } => {
+                let result = current_time_ms()
+                    .map_err(|_| SessionStoreError::InvalidTimestamp)
+                    .and_then(|now| {
+                        self.registry.remove_queued_message(
+                            &session_id,
+                            &message_id,
+                            expected_sequence,
+                            now,
+                        )
+                    });
+                match result {
+                    Ok(session) => DaemonResponse::QueueRemoval {
+                        result: carapana_protocol::QueueRemovalResult::Removed {
+                            event_sequence: session.event_sequence,
+                        },
+                    },
+                    Err(SessionStoreError::QueueVersionConflict) => DaemonResponse::QueueRemoval {
+                        result: carapana_protocol::QueueRemovalResult::Conflict,
+                    },
+                    Err(SessionStoreError::QueuedMessageNotFound) => DaemonResponse::QueueRemoval {
+                        result: carapana_protocol::QueueRemovalResult::NotQueued,
+                    },
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::EditQueuedMessage {
+                session_id,
+                message_id,
+                text,
+                selection,
+                expected_sequence,
+            } => {
+                use carapana_protocol::QueueEditResult;
+                let result = current_time_ms()
+                    .map_err(|_| SessionStoreError::InvalidTimestamp)
+                    .and_then(|now| {
+                        self.registry.edit_queued_message(
+                            &session_id,
+                            &message_id,
+                            &text,
+                            &selection,
+                            expected_sequence,
+                            now,
+                        )
+                    });
+                match result {
+                    Ok(session) => DaemonResponse::QueueEdit {
+                        result: QueueEditResult::Edited {
+                            event_sequence: session.event_sequence,
+                        },
+                    },
+                    Err(SessionStoreError::QueueVersionConflict) => DaemonResponse::QueueEdit {
+                        result: QueueEditResult::Conflict,
+                    },
+                    Err(SessionStoreError::QueuedMessageNotFound) => DaemonResponse::QueueEdit {
+                        result: QueueEditResult::NotQueued,
+                    },
+                    Err(SessionStoreError::InvalidTransition) => DaemonResponse::QueueEdit {
+                        result: QueueEditResult::NoChange,
+                    },
+                    Err(
+                        SessionStoreError::InvalidMessageId
+                        | SessionStoreError::InvalidMessageContent
+                        | SessionStoreError::SensitiveMessage,
+                    ) => DaemonResponse::QueueEdit {
+                        result: QueueEditResult::InvalidRequest,
+                    },
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::MoveQueuedMessage {
+                session_id,
+                message_id,
+                before_message_id,
+                expected_sequence,
+            } => {
+                use carapana_protocol::QueueMoveResult;
+                let result = current_time_ms()
+                    .map_err(|_| SessionStoreError::InvalidTimestamp)
+                    .and_then(|now| {
+                        self.registry.move_queued_message(
+                            &session_id,
+                            &message_id,
+                            before_message_id.as_deref(),
+                            expected_sequence,
+                            now,
+                        )
+                    });
+                match result {
+                    Ok(session) => DaemonResponse::QueueMove {
+                        result: QueueMoveResult::Moved {
+                            event_sequence: session.event_sequence,
+                        },
+                    },
+                    Err(SessionStoreError::QueueVersionConflict) => DaemonResponse::QueueMove {
+                        result: QueueMoveResult::Conflict,
+                    },
+                    Err(SessionStoreError::QueuedMessageNotFound) => DaemonResponse::QueueMove {
+                        result: QueueMoveResult::NotQueued,
+                    },
+                    Err(SessionStoreError::InvalidTransition) => DaemonResponse::QueueMove {
+                        result: QueueMoveResult::NoChange,
+                    },
+                    Err(SessionStoreError::InvalidMessageId) => DaemonResponse::QueueMove {
+                        result: QueueMoveResult::InvalidRequest,
+                    },
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
+                    },
+                }
+            }
             DaemonRequest::HibernateSession { session_id } => {
                 match self.hibernate_session(&session_id) {
                     Ok(()) => DaemonResponse::SessionHibernated { session_id },
@@ -159,6 +601,12 @@ impl DaemonRuntime {
                     code: DaemonErrorCode::StorageUnavailable,
                 },
             },
+            DaemonRequest::ListAttentionExtended {} => match self.extended_attention_queue() {
+                Ok(items) => DaemonResponse::Attention { items },
+                Err(_) => DaemonResponse::Error {
+                    code: DaemonErrorCode::StorageUnavailable,
+                },
+            },
             DaemonRequest::ReviewWorkspace { session_id } => {
                 match self.review_workspace(&session_id) {
                     Ok(review) => DaemonResponse::WorkspaceReview { review },
@@ -167,6 +615,20 @@ impl DaemonRuntime {
                     },
                     Err(_) => DaemonResponse::Error {
                         code: DaemonErrorCode::WorkspaceReviewUnavailable,
+                    },
+                }
+            }
+            DaemonRequest::InspectPauseReason { session_id } => {
+                match self.registry.get(&session_id) {
+                    Ok(session) => DaemonResponse::PauseReason {
+                        event_sequence: session.event_sequence,
+                        reason: session.pause_reason,
+                    },
+                    Err(SessionStoreError::SessionNotFound) => DaemonResponse::Error {
+                        code: DaemonErrorCode::SessionNotFound,
+                    },
+                    Err(_) => DaemonResponse::Error {
+                        code: DaemonErrorCode::StorageUnavailable,
                     },
                 }
             }
@@ -185,7 +647,11 @@ impl DaemonRuntime {
             DaemonRequest::Attach { .. } | DaemonRequest::Detach {} => DaemonResponse::Error {
                 code: DaemonErrorCode::ConnectionRequired,
             },
-            DaemonRequest::EventsAfter { .. } => DaemonResponse::Error {
+            DaemonRequest::EventsAfter { .. }
+            | DaemonRequest::EventsAfterWithQueueChanges { .. }
+            | DaemonRequest::EventsAfterWithQueueMoves { .. }
+            | DaemonRequest::EventsAfterWithQueueEdits { .. }
+            | DaemonRequest::EventsAfterWithPauseOutcomes { .. } => DaemonResponse::Error {
                 code: DaemonErrorCode::ConnectionRequired,
             },
         };
@@ -235,6 +701,7 @@ impl DaemonRuntime {
             .enqueue(session_id, message, now_ms)
             .map_err(|error| match error {
                 SessionStoreError::SessionNotFound => DaemonErrorCode::SessionNotFound,
+                SessionStoreError::SensitiveMessage => DaemonErrorCode::InvalidQueuedMessage,
                 _ => DaemonErrorCode::StorageUnavailable,
             })?;
         Ok(message_id)
@@ -280,6 +747,42 @@ impl DaemonRuntime {
                 event_sequence: session.event_sequence,
             })
             .collect::<Vec<_>>();
+        items.sort_by(|left, right| {
+            left.updated_at_ms
+                .cmp(&right.updated_at_ms)
+                .then_with(|| left.session_id.cmp(&right.session_id))
+        });
+        Ok(items)
+    }
+
+    /// Opt-in extension. The legacy attention query remains recovery-only for v3 clients.
+    pub fn extended_attention_queue(&mut self) -> Result<Vec<AttentionItem>, SessionStoreError> {
+        let mut items = Vec::new();
+        for session in self.registry.list()? {
+            let reason = if session.recovery_needs_revalidation || session.active_work_uncertain {
+                Some(AttentionReason::RecoveryReview)
+            } else {
+                match session.pause_reason {
+                    Some(carapana_protocol::Outcome::Failure) => Some(AttentionReason::Failure),
+                    Some(carapana_protocol::Outcome::ValidationIncomplete) => {
+                        Some(AttentionReason::ValidationIncomplete)
+                    }
+                    Some(carapana_protocol::Outcome::ApprovalPending) => {
+                        Some(AttentionReason::ApprovalPending)
+                    }
+                    Some(carapana_protocol::Outcome::Success) | None => None,
+                }
+            };
+            if let Some(reason) = reason {
+                items.push(AttentionItem {
+                    session_id: session.session_id,
+                    reason,
+                    active_work_uncertain: session.active_work_uncertain,
+                    updated_at_ms: session.updated_at_ms,
+                    event_sequence: session.event_sequence,
+                });
+            }
+        }
         items.sort_by(|left, right| {
             left.updated_at_ms
                 .cmp(&right.updated_at_ms)
@@ -335,44 +838,21 @@ impl DaemonRuntime {
         let (records, next_sequence, has_more) =
             self.registry
                 .session_events_after(session_id, after_sequence, EVENT_PAGE_SIZE)?;
+        // A v3 client cannot represent removal. Fail the page rather than silently omit it.
+        if records.iter().any(|record| {
+            matches!(
+                record.event,
+                StoredSessionEvent::MessageRemoved { .. }
+                    | StoredSessionEvent::MessageMoved { .. }
+                    | StoredSessionEvent::MessageEdited { .. }
+            )
+        }) {
+            return Err(SessionStoreError::InvalidEventHistory);
+        }
         let events = records
             .into_iter()
             .filter_map(|record| {
-                let event = match record.event {
-                    StoredSessionEvent::Created { .. } => DaemonSessionEvent::Created,
-                    StoredSessionEvent::WorkspaceFileObserved { .. } => return None,
-                    StoredSessionEvent::MessageQueued { message } => {
-                        DaemonSessionEvent::MessageQueued { message }
-                    }
-                    StoredSessionEvent::Hibernated => DaemonSessionEvent::Hibernated,
-                    StoredSessionEvent::Woken => DaemonSessionEvent::Woken,
-                    StoredSessionEvent::MessageStarted { message_id } => {
-                        DaemonSessionEvent::MessageStarted { message_id }
-                    }
-                    StoredSessionEvent::Paused => DaemonSessionEvent::Paused,
-                    StoredSessionEvent::Completed {
-                        message_id,
-                        outcome,
-                    } => DaemonSessionEvent::Completed {
-                        message_id,
-                        outcome,
-                    },
-                    StoredSessionEvent::RecoveredPaused { active_message_id } => {
-                        DaemonSessionEvent::RecoveredPaused { active_message_id }
-                    }
-                    StoredSessionEvent::RecoveryPathAcknowledged { acknowledgment } => {
-                        DaemonSessionEvent::RecoveryPathAcknowledged {
-                            path: acknowledgment
-                                .relative_path()
-                                .to_string_lossy()
-                                .into_owned(),
-                            status: workspace_review_status(acknowledgment.status()),
-                        }
-                    }
-                    StoredSessionEvent::RecoveryResumed {
-                        active_message_id, ..
-                    } => DaemonSessionEvent::RecoveryResumed { active_message_id },
-                };
+                let event = legacy_session_event(record.event)?;
                 Some(SessionEventRecord {
                     sequence: record.sequence,
                     occurred_at_ms: record.occurred_at_ms,
@@ -381,6 +861,157 @@ impl DaemonRuntime {
             })
             .collect();
         Ok(SessionEventBatch {
+            events,
+            next_sequence,
+            has_more,
+        })
+    }
+
+    fn events_after_with_queue_changes(
+        &mut self,
+        session_id: &str,
+        after_sequence: i64,
+    ) -> Result<carapana_protocol::QueueAwareEventBatch, SessionStoreError> {
+        use carapana_protocol::{QueueAwareEvent, QueueAwareEventBatch, QueueAwareEventRecord};
+        let (records, next_sequence, has_more) =
+            self.registry
+                .session_events_after(session_id, after_sequence, 16)?;
+        let mut events = Vec::new();
+        for record in records {
+            let event = match record.event {
+                StoredSessionEvent::MessageMoved { .. }
+                | StoredSessionEvent::MessageEdited { .. } => {
+                    return Err(SessionStoreError::InvalidEventHistory);
+                }
+                StoredSessionEvent::MessageRemoved { message_id } => {
+                    QueueAwareEvent::MessageRemoved { message_id }
+                }
+                event => match legacy_session_event(event) {
+                    Some(event) => QueueAwareEvent::Existing { event },
+                    None => continue,
+                },
+            };
+            events.push(QueueAwareEventRecord {
+                sequence: record.sequence,
+                occurred_at_ms: record.occurred_at_ms,
+                event,
+            });
+        }
+        Ok(QueueAwareEventBatch {
+            events,
+            next_sequence,
+            has_more,
+        })
+    }
+
+    fn events_after_with_queue_moves(
+        &mut self,
+        session_id: &str,
+        after_sequence: i64,
+    ) -> Result<carapana_protocol::QueueMoveEventBatch, SessionStoreError> {
+        use carapana_protocol::{
+            QueueAwareEvent, QueueMoveEvent, QueueMoveEventBatch, QueueMoveEventRecord,
+        };
+        let (records, next_sequence, has_more) =
+            self.registry
+                .session_events_after(session_id, after_sequence, 16)?;
+        let mut events = Vec::new();
+        for record in records {
+            let event = match record.event {
+                StoredSessionEvent::MessageEdited { .. } => {
+                    return Err(SessionStoreError::InvalidEventHistory);
+                }
+                StoredSessionEvent::MessageMoved {
+                    message_id,
+                    before_message_id,
+                } => QueueMoveEvent::MessageMoved {
+                    message_id,
+                    before_message_id,
+                },
+                StoredSessionEvent::MessageRemoved { message_id } => QueueMoveEvent::Existing {
+                    event: QueueAwareEvent::MessageRemoved { message_id },
+                },
+                event => match legacy_session_event(event) {
+                    Some(event) => QueueMoveEvent::Existing {
+                        event: QueueAwareEvent::Existing { event },
+                    },
+                    None => continue,
+                },
+            };
+            events.push(QueueMoveEventRecord {
+                sequence: record.sequence,
+                occurred_at_ms: record.occurred_at_ms,
+                event,
+            });
+        }
+        Ok(QueueMoveEventBatch {
+            events,
+            next_sequence,
+            has_more,
+        })
+    }
+
+    fn events_after_with_queue_edits(
+        &mut self,
+        session_id: &str,
+        after_sequence: i64,
+    ) -> Result<carapana_protocol::QueueEditEventBatch, SessionStoreError> {
+        use carapana_protocol::{QueueEditEventBatch, QueueEditEventRecord};
+        let (records, next_sequence, has_more) =
+            self.registry
+                .session_events_after(session_id, after_sequence, 16)?;
+        let mut events = Vec::new();
+        for record in records {
+            let Some(event) = queue_edit_event(record.event) else {
+                continue;
+            };
+            events.push(QueueEditEventRecord {
+                sequence: record.sequence,
+                occurred_at_ms: record.occurred_at_ms,
+                event,
+            });
+        }
+        Ok(QueueEditEventBatch {
+            events,
+            next_sequence,
+            has_more,
+        })
+    }
+
+    fn events_after_with_pause_outcomes(
+        &mut self,
+        session_id: &str,
+        after_sequence: i64,
+    ) -> Result<carapana_protocol::PauseOutcomeEventBatch, SessionStoreError> {
+        use carapana_protocol::{
+            PauseOutcomeEvent, PauseOutcomeEventBatch, PauseOutcomeEventRecord,
+        };
+        let (records, next_sequence, has_more) = self
+            .registry
+            .session_events_after_with_pause_context(session_id, after_sequence, 16)?;
+        let mut events = Vec::new();
+        for item in records {
+            let event = match item.record.event {
+                StoredSessionEvent::PausedForOutcome { outcome } => {
+                    PauseOutcomeEvent::PausedForOutcome {
+                        message_id: item
+                            .paused_message_id
+                            .ok_or(SessionStoreError::InvalidEventHistory)?,
+                        outcome,
+                    }
+                }
+                event => match queue_edit_event(event) {
+                    Some(event) => PauseOutcomeEvent::Existing { event },
+                    None => continue,
+                },
+            };
+            events.push(PauseOutcomeEventRecord {
+                sequence: item.record.sequence,
+                occurred_at_ms: item.record.occurred_at_ms,
+                event,
+            });
+        }
+        Ok(PauseOutcomeEventBatch {
             events,
             next_sequence,
             has_more,
@@ -473,6 +1104,77 @@ impl DaemonRuntime {
             attached_clients: HashMap::new(),
         })
     }
+}
+
+fn queue_edit_event(event: StoredSessionEvent) -> Option<carapana_protocol::QueueEditEvent> {
+    use carapana_protocol::{QueueAwareEvent, QueueEditEvent, QueueMoveEvent};
+    Some(match event {
+        StoredSessionEvent::MessageEdited { message } => QueueEditEvent::MessageEdited { message },
+        StoredSessionEvent::MessageMoved {
+            message_id,
+            before_message_id,
+        } => QueueEditEvent::Existing {
+            event: QueueMoveEvent::MessageMoved {
+                message_id,
+                before_message_id,
+            },
+        },
+        StoredSessionEvent::MessageRemoved { message_id } => QueueEditEvent::Existing {
+            event: QueueMoveEvent::Existing {
+                event: QueueAwareEvent::MessageRemoved { message_id },
+            },
+        },
+        event => QueueEditEvent::Existing {
+            event: QueueMoveEvent::Existing {
+                event: QueueAwareEvent::Existing {
+                    event: legacy_session_event(event)?,
+                },
+            },
+        },
+    })
+}
+
+fn legacy_session_event(event: StoredSessionEvent) -> Option<DaemonSessionEvent> {
+    Some(match event {
+        StoredSessionEvent::Created { .. } => DaemonSessionEvent::Created,
+        StoredSessionEvent::WorkspaceFileObserved { .. }
+        | StoredSessionEvent::MessageRemoved { .. }
+        | StoredSessionEvent::MessageMoved { .. }
+        | StoredSessionEvent::MessageEdited { .. } => return None,
+        StoredSessionEvent::MessageQueued { message } => {
+            DaemonSessionEvent::MessageQueued { message }
+        }
+        StoredSessionEvent::Hibernated => DaemonSessionEvent::Hibernated,
+        StoredSessionEvent::Woken => DaemonSessionEvent::Woken,
+        StoredSessionEvent::MessageStarted { message_id } => {
+            DaemonSessionEvent::MessageStarted { message_id }
+        }
+        StoredSessionEvent::Paused | StoredSessionEvent::PausedForOutcome { .. } => {
+            DaemonSessionEvent::Paused
+        }
+        StoredSessionEvent::Completed {
+            message_id,
+            outcome,
+        } => DaemonSessionEvent::Completed {
+            message_id,
+            outcome,
+        },
+        StoredSessionEvent::RecoveredPaused { active_message_id } => {
+            DaemonSessionEvent::RecoveredPaused { active_message_id }
+        }
+        StoredSessionEvent::RecoveryPathAcknowledged { acknowledgment } => {
+            DaemonSessionEvent::RecoveryPathAcknowledged {
+                path: acknowledgment
+                    .relative_path()
+                    .to_string_lossy()
+                    .into_owned(),
+                status: workspace_review_status(acknowledgment.status()),
+            }
+        }
+        StoredSessionEvent::RecoveryResumed {
+            active_message_id, ..
+        } => DaemonSessionEvent::RecoveryResumed { active_message_id },
+    })
 }
 
 fn workspace_review_status(status: WorkspaceFileValidationStatus) -> WorkspaceFileReviewStatus {
@@ -969,6 +1671,37 @@ mod tests {
     }
 
     #[test]
+    fn should_reject_private_key_marker_from_queue_without_echo_or_persistence() {
+        let path = TestDatabase::new();
+        let mut runtime = DaemonRuntime::open(&path.0, 10).unwrap();
+        runtime.registry.create("session-1", 10).unwrap();
+        let marker = "-----BEGIN OPENSSH PRIVATE KEY-----";
+        let result = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
+            session_id: "session-1".into(),
+            text: marker.into(),
+            selection: Selection {
+                profile: "ask".into(),
+                work: WorkMode::Plan,
+                autonomy: Autonomy::Ask,
+                provider: "mock".into(),
+                model: "model".into(),
+                variant: "default".into(),
+            },
+            origin: MessageOrigin::Cli,
+        }));
+        assert_eq!(
+            result.payload,
+            DaemonResponse::Error {
+                code: DaemonErrorCode::InvalidQueuedMessage
+            }
+        );
+        assert!(!serde_json::to_string(&result).unwrap().contains(marker));
+        let session = runtime.sessions().unwrap().remove(0);
+        assert!(session.queued_messages.is_empty());
+        assert_eq!(session.event_sequence, 1);
+    }
+
+    #[test]
     fn should_block_hibernation_for_active_work_and_wake_only_hibernated_sessions() {
         let path = TestDatabase::new();
         {
@@ -1276,6 +2009,51 @@ mod tests {
             empty_response.payload,
             DaemonResponse::Sessions { .. }
         ));
+    }
+
+    #[test]
+    fn extended_attention_includes_blocked_outcomes_without_changing_legacy_query() {
+        use carapana_protocol::{AttentionReason, Outcome};
+        let path = TestDatabase::new();
+        {
+            let mut registry = SessionRegistry::open(&path.0).unwrap();
+            for (index, outcome) in [
+                Outcome::Failure,
+                Outcome::ValidationIncomplete,
+                Outcome::ApprovalPending,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = format!("session-{index}");
+                registry.create(&id, 10).unwrap();
+                registry.enqueue(&id, message("m1"), 11).unwrap();
+                registry.start_next(&id, 12).unwrap();
+                registry.complete(&id, outcome, 13).unwrap();
+            }
+        }
+        let mut runtime = DaemonRuntime::open(&path.0, 20).unwrap();
+        let legacy = runtime.handle(Envelope::new(DaemonRequest::ListAttention {}));
+        assert!(matches!(legacy.payload, DaemonResponse::Attention { items } if items.is_empty()));
+        let extended = runtime.handle(Envelope::new(DaemonRequest::ListAttentionExtended {}));
+        let DaemonResponse::Attention { items } = extended.payload else {
+            panic!("missing attention")
+        };
+        assert_eq!(
+            items.iter().map(|item| item.reason).collect::<Vec<_>>(),
+            [
+                AttentionReason::Failure,
+                AttentionReason::ValidationIncomplete,
+                AttentionReason::ApprovalPending
+            ]
+        );
+        assert!(
+            runtime
+                .sessions()
+                .unwrap()
+                .iter()
+                .all(|session| session.active_message.is_some())
+        );
     }
 
     #[test]

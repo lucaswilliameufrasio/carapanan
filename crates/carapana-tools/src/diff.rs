@@ -7,12 +7,24 @@ pub const MAX_DIFF_SOURCE_BYTES: usize = 256 * 1024;
 pub const MAX_DIFF_OUTPUT_BYTES: usize = 1024 * 1024;
 pub const MAX_DIFF_TIME_MILLISECONDS: u64 = 250;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TextDiffPreview {
     pub unified_diff: String,
     pub added_lines: usize,
     pub removed_lines: usize,
     pub truncated: bool,
+}
+
+impl fmt::Debug for TextDiffPreview {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TextDiffPreview")
+            .field("unified_diff", &"[redacted]")
+            .field("added_lines", &self.added_lines)
+            .field("removed_lines", &self.removed_lines)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
 }
 
 /// A display-only diff whose source file identity is borrowed from its snapshot.
@@ -39,6 +51,7 @@ pub enum TextDiffPreviewError {
     SourceTooLarge,
     BinaryInput,
     InvalidUtf8Snapshot,
+    SensitiveContent,
 }
 
 impl fmt::Display for TextDiffPreviewError {
@@ -50,6 +63,9 @@ impl fmt::Display for TextDiffPreviewError {
             Self::BinaryInput => formatter.write_str("text diff does not accept NUL bytes"),
             Self::InvalidUtf8Snapshot => {
                 formatter.write_str("workspace snapshot is not valid UTF-8 text")
+            }
+            Self::SensitiveContent => {
+                formatter.write_str("diff input contains protected private-key material")
             }
         }
     }
@@ -87,6 +103,11 @@ pub fn create_text_diff_preview(
     }
     if before.as_bytes().contains(&0) || after.as_bytes().contains(&0) {
         return Err(TextDiffPreviewError::BinaryInput);
+    }
+    if carapana_storage::contains_private_key_pem_marker(before.as_bytes())
+        || carapana_storage::contains_private_key_pem_marker(after.as_bytes())
+    {
+        return Err(TextDiffPreviewError::SensitiveContent);
     }
 
     let mut configuration = TextDiff::configure();
@@ -226,6 +247,33 @@ mod tests {
         assert!(preview.unified_diff.contains("-    41\n"));
         assert!(preview.unified_diff.contains("+    42\n"));
         assert!(!preview.truncated);
+    }
+
+    #[test]
+    fn should_refuse_private_key_markers_in_either_diff_input() {
+        for kind in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "] {
+            let marker = format!("-----BEGIN {kind}PRIVATE KEY-----");
+            assert_eq!(
+                create_text_diff_preview(&marker, "benign"),
+                Err(TextDiffPreviewError::SensitiveContent)
+            );
+            assert_eq!(
+                create_text_diff_preview("benign", &marker),
+                Err(TextDiffPreviewError::SensitiveContent)
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn should_refuse_private_key_marker_in_snapshot_diff_without_modifying_source() {
+        let workspace = TestWorkspace::new("source.txt", b"original\n");
+        let snapshot = workspace.snapshot("source.txt");
+        assert!(create_snapshot_diff_preview(&snapshot, "-----BEGIN PRIVATE KEY-----").is_err());
+        assert_eq!(
+            fs::read(workspace.workspace_path.join("source.txt")).unwrap(),
+            b"original\n"
+        );
     }
 
     #[test]

@@ -172,7 +172,6 @@ pub struct ArtifactCleanupReport {
     pub more_work_pending: bool,
 }
 
-#[derive(Debug)]
 pub enum ArtifactStoreError {
     UserDatabase(UserDatabaseError),
     Migration(MigrationError),
@@ -182,6 +181,7 @@ pub enum ArtifactStoreError {
     InvalidTimestamp,
     InvalidByteLimit,
     ArtifactTooLarge,
+    SensitiveContent,
     ArtifactCountExceeded,
     ArtifactIdAllocationExhausted,
     ReconciliationRequired,
@@ -202,30 +202,30 @@ pub enum ArtifactStoreError {
     UnsupportedPlatform,
 }
 
+impl fmt::Debug for ArtifactStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(_) => formatter.write_str("Sqlite([redacted])"),
+            Self::Io(_) => formatter.write_str("Io([redacted])"),
+            _ => fmt::Display::fmt(self, formatter),
+        }
+    }
+}
+
 impl fmt::Display for ArtifactStoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UserDatabase(error) => {
-                write!(formatter, "artifact store path is unsafe: {error}")
-            }
-            Self::Migration(error) => write!(
-                formatter,
-                "artifact store database initialization failed: {error}"
-            ),
-            Self::Sqlite(error) => write!(
-                formatter,
-                "artifact store metadata operation failed: {error}"
-            ),
-            Self::Io(error) => write!(
-                formatter,
-                "artifact store filesystem operation failed: {error}"
-            ),
+            Self::UserDatabase(error) => write!(formatter, "artifact store path is unsafe: {error}"),
+            Self::Migration(error) => write!(formatter, "artifact store database initialization failed: {error}"),
+            Self::Sqlite(_) => formatter.write_str("artifact store metadata operation failed"),
+            Self::Io(_) => formatter.write_str("artifact store filesystem operation failed"),
             Self::InvalidPolicy => formatter.write_str("artifact store policy is invalid"),
             Self::InvalidTimestamp => formatter.write_str("artifact store timestamp is invalid"),
             Self::InvalidByteLimit => formatter.write_str("artifact write limit must be positive"),
             Self::ArtifactTooLarge => {
                 formatter.write_str("artifact exceeds the configured size limit")
             }
+            Self::SensitiveContent => formatter.write_str("artifact contains protected private-key material"),
             Self::ArtifactCountExceeded => {
                 formatter.write_str("artifact store has reached its item limit")
             }
@@ -272,8 +272,6 @@ impl Error for ArtifactStoreError {
         match self {
             Self::UserDatabase(error) => Some(error),
             Self::Migration(error) => Some(error),
-            Self::Sqlite(error) => Some(error),
-            Self::Io(error) => Some(error),
             _ => None,
         }
     }
@@ -301,6 +299,61 @@ impl From<MigrationError> for ArtifactStoreError {
     fn from(error: MigrationError) -> Self {
         Self::Migration(error)
     }
+}
+
+struct BoundedArtifactBuffer {
+    bytes: Vec<u8>,
+    limit: u64,
+    exceeded: bool,
+}
+
+/// Integrity-checked, still untrusted artifact bytes. No `Debug`, `Clone` or serialization.
+///
+/// ```compile_fail
+/// fn log(bytes: &carapana_storage::VerifiedArtifactBytes) {
+///     let _ = format!("{bytes:?}");
+/// }
+/// ```
+pub struct VerifiedArtifactBytes(Vec<u8>);
+
+impl VerifiedArtifactBytes {
+    /// Explicit access does not classify content or authorize its disclosure.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Write for BoundedArtifactBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(new_len) = self.bytes.len().checked_add(bytes.len()) else {
+            self.exceeded = true;
+            return Err(io::Error::other("artifact buffer limit exceeded"));
+        };
+        if u64::try_from(new_len).map_or(true, |length| length > self.limit) {
+            self.exceeded = true;
+            return Err(io::Error::other("artifact buffer limit exceeded"));
+        }
+        self.bytes
+            .try_reserve(bytes.len())
+            .map_err(|_| io::Error::other("artifact buffer allocation failed"))?;
+        self.bytes.extend_from_slice(bytes);
+        #[cfg(test)]
+        VERIFIED_BUFFER_WRITE_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static VERIFIED_BUFFER_WRITE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
 /// A bounded, local artifact catalog backed by SQLite and a private file directory.
@@ -420,15 +473,50 @@ impl ArtifactStore {
         })
     }
 
+    /// Read into a private bounded buffer and return bytes only after all `copy_to` checks succeed.
+    /// This does not classify secrets or authorize disclosure; buffers are not securely erased.
+    pub fn read_verified(
+        &self,
+        artifact_id: u64,
+        now_ms: i64,
+        max_bytes: u64,
+    ) -> Result<(ArtifactMetadata, VerifiedArtifactBytes), ArtifactStoreError> {
+        if max_bytes == 0 {
+            return Err(ArtifactStoreError::InvalidByteLimit);
+        }
+        let mut destination = BoundedArtifactBuffer {
+            bytes: Vec::new(),
+            limit: max_bytes,
+            exceeded: false,
+        };
+        match self.copy_to_with_limit(artifact_id, now_ms, &mut destination, Some(max_bytes)) {
+            Ok(metadata) => Ok((metadata, VerifiedArtifactBytes(destination.bytes))),
+            Err(_) if destination.exceeded => Err(ArtifactStoreError::ArtifactTooLarge),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Verify stored bytes before copying them to a caller-owned sink.
     ///
-    /// A sink may receive partial bytes if its own write fails; callers must not expose those bytes
-    /// unless this method returns successfully.
+    /// A sink may receive partial bytes on write, integrity, or content-check failure, including
+    /// if an external writer mutates the blob during the second pass. Use a private transactional
+    /// destination and do not expose bytes unless this method returns successfully. Content checks
+    /// are narrow deny rules, not proof that successful output is free of secrets.
     pub fn copy_to<W: Write>(
         &self,
         artifact_id: u64,
         now_ms: i64,
         destination: &mut W,
+    ) -> Result<ArtifactMetadata, ArtifactStoreError> {
+        self.copy_to_with_limit(artifact_id, now_ms, destination, None)
+    }
+
+    fn copy_to_with_limit<W: Write>(
+        &self,
+        artifact_id: u64,
+        now_ms: i64,
+        destination: &mut W,
+        max_bytes: Option<u64>,
     ) -> Result<ArtifactMetadata, ArtifactStoreError> {
         validate_timestamp(now_ms)?;
         let record = self.load_record(artifact_id)?;
@@ -441,6 +529,9 @@ impl ArtifactStore {
             .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
         {
             return Err(ArtifactStoreError::ArtifactExpired);
+        }
+        if max_bytes.is_some_and(|limit| metadata.size_bytes > limit) {
+            return Err(ArtifactStoreError::ArtifactTooLarge);
         }
         let expected_digest = record
             .sha256
@@ -461,6 +552,7 @@ impl ArtifactStore {
         let mut hasher = Sha256::new();
         let mut observed_size = 0_u64;
         let mut buffer = [0_u8; COPY_BUFFER_BYTES];
+        let mut private_key_markers = crate::sensitive_content::PrivateKeyMarkerStream::default();
         loop {
             let count = match file.read(&mut buffer) {
                 Ok(count) => count,
@@ -476,7 +568,14 @@ impl ArtifactStore {
             if observed_size > metadata.size_bytes {
                 return Err(ArtifactStoreError::ArtifactIntegrityMismatch);
             }
+            private_key_markers.scan(&buffer[..count]);
+            if private_key_markers.detected() {
+                return Err(ArtifactStoreError::SensitiveContent);
+            }
             hasher.update(&buffer[..count]);
+        }
+        if private_key_markers.detected_or_incomplete() {
+            return Err(ArtifactStoreError::SensitiveContent);
         }
         let actual_digest = hasher.finalize();
         if observed_size != metadata.size_bytes
@@ -488,6 +587,8 @@ impl ArtifactStore {
         file.seek(SeekFrom::Start(0))?;
         let mut copied_size = 0_u64;
         let mut copied_hasher = Sha256::new();
+        let mut copied_markers = crate::sensitive_content::PrivateKeyMarkerStream::default();
+        let mut pending = Vec::with_capacity(COPY_BUFFER_BYTES + 64);
         loop {
             let count = match file.read(&mut buffer) {
                 Ok(count) => count,
@@ -503,14 +604,27 @@ impl ArtifactStore {
             if copied_size > metadata.size_bytes {
                 return Err(ArtifactStoreError::ArtifactIntegrityMismatch);
             }
+            copied_markers.scan(&buffer[..count]);
+            if copied_markers.detected() {
+                return Err(ArtifactStoreError::SensitiveContent);
+            }
             copied_hasher.update(&buffer[..count]);
-            destination.write_all(&buffer[..count])?;
+            pending.extend_from_slice(&buffer[..count]);
+            let held = copied_markers.pending_prefix_len();
+            let safe = pending.len() - held;
+            destination.write_all(&pending[..safe])?;
+            pending.copy_within(safe.., 0);
+            pending.truncate(held);
+        }
+        if copied_markers.detected_or_incomplete() {
+            return Err(ArtifactStoreError::SensitiveContent);
         }
         if copied_size != metadata.size_bytes
             || copied_hasher.finalize().as_slice() != expected_digest.as_slice()
         {
             return Err(ArtifactStoreError::ArtifactIntegrityMismatch);
         }
+        destination.write_all(&pending)?;
         Ok(metadata)
     }
 
@@ -1247,6 +1361,10 @@ fn copy_bounded<R: Read, W: Write>(
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; COPY_BUFFER_BYTES];
     let mut total_bytes = 0_u64;
+    let mut private_key_markers = crate::sensitive_content::PrivateKeyMarkerStream::default();
+    // Keep ambiguous marker prefixes out of the pending blob until they are known not to match.
+    // The prefix is bounded by the longest known marker; the additional buffer is one read chunk.
+    let mut pending = Vec::with_capacity(COPY_BUFFER_BYTES + 64);
     loop {
         let remaining = maximum_bytes.saturating_sub(total_bytes);
         let read_capacity = if remaining == 0 {
@@ -1261,12 +1379,25 @@ fn copy_bounded<R: Read, W: Write>(
             Err(error) => return Err(ArtifactStoreError::Io(error)),
         };
         if count == 0 {
+            if private_key_markers.detected_or_incomplete() {
+                return Err(ArtifactStoreError::SensitiveContent);
+            }
+            destination.write_all(&pending)?;
             break;
         }
         if count as u64 > remaining {
             return Err(ArtifactStoreError::ArtifactTooLarge);
         }
-        destination.write_all(&buffer[..count])?;
+        private_key_markers.scan(&buffer[..count]);
+        if private_key_markers.detected() {
+            return Err(ArtifactStoreError::SensitiveContent);
+        }
+        pending.extend_from_slice(&buffer[..count]);
+        let held = private_key_markers.pending_prefix_len();
+        let safe = pending.len() - held;
+        destination.write_all(&pending[..safe])?;
+        pending.copy_within(safe.., 0);
+        pending.truncate(held);
         hasher.update(&buffer[..count]);
         total_bytes = total_bytes
             .checked_add(count as u64)
@@ -1611,6 +1742,28 @@ mod tests {
 
     struct TestDirectory(PathBuf);
 
+    #[test]
+    fn artifact_error_diagnostics_hide_untrusted_nested_content() {
+        use std::error::Error;
+        let marker = "synthetic-private-artifact-diagnostic";
+        let errors = [
+            ArtifactStoreError::Io(std::io::Error::other(marker)),
+            ArtifactStoreError::Sqlite(rusqlite::Error::InvalidParameterName(marker.into())),
+        ];
+        for error in errors {
+            assert!(!format!("{error:?}").contains(marker));
+            assert!(!error.to_string().contains(marker));
+            assert!(error.source().is_none());
+        }
+        let uncertain = ArtifactStoreError::CommitOutcomeUncertain(42);
+        assert!(uncertain.to_string().contains("42"));
+        assert!(uncertain.to_string().contains("uncertain"));
+        let migration =
+            ArtifactStoreError::Migration(crate::MigrationError::UnsupportedSchemaVersion(99));
+        assert!(migration.to_string().contains("99"));
+        assert!(migration.source().is_some());
+    }
+
     impl TestDirectory {
         fn new() -> Self {
             use std::os::unix::fs::DirBuilderExt;
@@ -1655,6 +1808,122 @@ mod tests {
         orphan_grace: Duration,
     ) -> ArtifactPolicy {
         ArtifactPolicy::new(total_bytes, artifact_bytes, retention, orphan_grace).unwrap()
+    }
+
+    #[test]
+    fn verified_buffer_does_not_return_bytes_after_concurrent_mutation() {
+        use std::io::{Seek, SeekFrom};
+        use std::sync::mpsc;
+
+        let root = TestDirectory::new();
+        let size = super::COPY_BUFFER_BYTES + 128;
+        let mut store = ArtifactStore::open_with_policy(
+            root.database_path(),
+            policy(
+                size as u64,
+                size as u64,
+                Duration::from_secs(100),
+                Duration::from_secs(100),
+            ),
+        )
+        .unwrap();
+        let original = vec![b'x'; size];
+        let metadata = store
+            .write(
+                ArtifactKind::Durable,
+                size as u64,
+                Cursor::new(&original),
+                1000,
+            )
+            .unwrap();
+        let path = root.artifact_path(metadata.id);
+        let (start_tx, start_rx) = mpsc::channel::<()>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            start_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.seek(SeekFrom::Start(super::COPY_BUFFER_BYTES as u64))
+                .unwrap();
+            file.write_all(b"y").unwrap();
+            done_tx.send(()).unwrap();
+        });
+        super::VERIFIED_BUFFER_WRITE_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                start_tx.send(()).unwrap();
+                done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }));
+        });
+        let result = store.read_verified(metadata.id, 1001, size as u64);
+        worker.join().unwrap();
+        assert!(matches!(
+            result,
+            Err(ArtifactStoreError::ArtifactIntegrityMismatch)
+        ));
+    }
+
+    #[test]
+    fn verified_buffer_rejects_oversized_artifact_before_opening_blob() {
+        let root = TestDirectory::new();
+        let mut store = ArtifactStore::open_with_policy(
+            root.database_path(),
+            policy(64, 32, Duration::from_secs(100), Duration::from_secs(100)),
+        )
+        .unwrap();
+        let metadata = store
+            .write(
+                ArtifactKind::Durable,
+                32,
+                Cursor::new(b"synthetic payload"),
+                1000,
+            )
+            .unwrap();
+        fs::remove_file(root.artifact_path(metadata.id)).unwrap();
+        assert!(matches!(
+            store.read_verified(metadata.id, 1001, 1),
+            Err(ArtifactStoreError::ArtifactTooLarge)
+        ));
+        assert!(matches!(
+            store.read_verified(metadata.id, 1001, 32),
+            Err(ArtifactStoreError::ArtifactContentMissing)
+        ));
+    }
+
+    #[test]
+    fn verified_buffer_returns_only_complete_bounded_integrity_checked_bytes() {
+        let root = TestDirectory::new();
+        let mut store = ArtifactStore::open_with_policy(
+            root.database_path(),
+            policy(64, 32, Duration::from_secs(1), Duration::from_secs(100)),
+        )
+        .unwrap();
+        let metadata = store
+            .write(
+                ArtifactKind::Temporary,
+                32,
+                Cursor::new(b"synthetic payload"),
+                1000,
+            )
+            .unwrap();
+        let (returned, bytes) = store.read_verified(metadata.id, 1001, 17).unwrap();
+        assert_eq!(returned, metadata);
+        assert_eq!(bytes.as_bytes(), b"synthetic payload");
+        assert!(matches!(
+            store.read_verified(metadata.id, 1001, 0),
+            Err(ArtifactStoreError::InvalidByteLimit)
+        ));
+        assert!(matches!(
+            store.read_verified(metadata.id, 1001, 16),
+            Err(ArtifactStoreError::ArtifactTooLarge)
+        ));
+        assert!(matches!(
+            store.read_verified(metadata.id, 2000, 17),
+            Err(ArtifactStoreError::ArtifactExpired)
+        ));
+        fs::write(root.artifact_path(metadata.id), b"tampered content!").unwrap();
+        assert!(matches!(
+            store.read_verified(metadata.id, 1001, 17),
+            Err(ArtifactStoreError::ArtifactIntegrityMismatch)
+        ));
     }
 
     #[test]
@@ -1723,6 +1992,202 @@ mod tests {
         assert_eq!(usage.reserved_bytes, 0);
         assert_eq!(usage.artifact_count, 0);
         assert_eq!(fs::read_dir(root.0.join("artifacts")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn should_reject_private_key_markers_split_across_artifact_reads() {
+        struct SingleByte<'a>(Cursor<&'a [u8]>);
+        impl Read for SingleByte<'_> {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                let limit = output.len().min(1);
+                self.0.read(&mut output[..limit])
+            }
+        }
+
+        let root = TestDirectory::new();
+        let mut store = ArtifactStore::open_with_policy(
+            root.database_path(),
+            policy(
+                1024,
+                1024,
+                Duration::from_secs(100),
+                Duration::from_secs(100),
+            ),
+        )
+        .unwrap();
+        for marker in [
+            b"-----BEGIN PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            b"-----BEGIN RSA PRIVATE KEY-----",
+            b"-----BEGIN DSA PRIVATE KEY-----",
+            b"-----BEGIN EC PRIVATE KEY-----",
+            b"-----BEGIN OPENSSH PRIVATE KEY-----",
+            b"-----BEGIN PRIVATE",
+        ] {
+            assert!(matches!(
+                store.write(
+                    ArtifactKind::Durable,
+                    1024,
+                    SingleByte(Cursor::new(marker)),
+                    1_000
+                ),
+                Err(ArtifactStoreError::SensitiveContent)
+            ));
+            assert_eq!(store.usage().unwrap().reserved_bytes, 0);
+            assert_eq!(store.usage().unwrap().artifact_count, 0);
+            assert_eq!(fs::read_dir(root.0.join("artifacts")).unwrap().count(), 0);
+        }
+        let metadata = store
+            .write(
+                ArtifactKind::Durable,
+                1024,
+                SingleByte(Cursor::new(b"ordinary synthetic content")),
+                1_000,
+            )
+            .unwrap();
+        let mut result = Vec::new();
+        store.copy_to(metadata.id, 1_001, &mut result).unwrap();
+        assert_eq!(result, b"ordinary synthetic content");
+    }
+
+    #[test]
+    fn should_not_write_ambiguous_key_marker_prefix_before_stream_rejection() {
+        struct SingleByte<'a>(Cursor<&'a [u8]>);
+        impl Read for SingleByte<'_> {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                let limit = output.len().min(1);
+                self.0.read(&mut output[..limit])
+            }
+        }
+        for input in [
+            b"safe-----BEGIN PRIVATE KEY-----synthetic".as_slice(),
+            b"safe-----BEGIN PRIVATE",
+        ] {
+            let mut source = SingleByte(Cursor::new(input));
+            let mut destination = Vec::new();
+            assert!(matches!(
+                super::copy_bounded(&mut source, &mut destination, 1024),
+                Err(ArtifactStoreError::SensitiveContent)
+            ));
+            assert_eq!(destination, b"safe");
+        }
+        let input = b"safe-----BEGIN PUBLIC KEY-----normal";
+        let mut destination = Vec::new();
+        super::copy_bounded(&mut SingleByte(Cursor::new(input)), &mut destination, 1024).unwrap();
+        assert_eq!(destination, input);
+    }
+
+    #[test]
+    fn should_refuse_legacy_artifact_before_writing_to_destination() {
+        use sha2::{Digest, Sha256};
+
+        let root = TestDirectory::new();
+        let database_path = root.database_path();
+        let size = super::COPY_BUFFER_BYTES + 128;
+        let mut store = ArtifactStore::open_with_policy(
+            &database_path,
+            policy(
+                size as u64,
+                size as u64,
+                Duration::from_secs(100),
+                Duration::from_secs(100),
+            ),
+        )
+        .unwrap();
+        let metadata = store
+            .write(
+                ArtifactKind::Durable,
+                size as u64,
+                Cursor::new(vec![b'x'; size]),
+                1_000,
+            )
+            .unwrap();
+
+        // Recreate a valid legacy artifact written before the new content gate existed.
+        let mut legacy = vec![b'x'; size];
+        let marker = b"-----BEGIN OPENSSH PRIVATE KEY-----";
+        let start = super::COPY_BUFFER_BYTES - 10;
+        legacy[start..start + marker.len()].copy_from_slice(marker);
+        fs::write(root.artifact_path(metadata.id), &legacy).unwrap();
+        let digest = Sha256::digest(&legacy);
+        Connection::open(&database_path)
+            .unwrap()
+            .execute(
+                "UPDATE artifact_records SET sha256 = ?1 WHERE artifact_id = ?2",
+                rusqlite::params![digest.as_slice(), metadata.id as i64],
+            )
+            .unwrap();
+
+        let mut destination = Vec::new();
+        assert!(matches!(
+            store.copy_to(metadata.id, 1_001, &mut destination),
+            Err(ArtifactStoreError::SensitiveContent)
+        ));
+        assert!(destination.is_empty());
+        assert_eq!(store.list(None, 10, 1_001).unwrap().len(), 1);
+        assert_eq!(fs::read(root.artifact_path(metadata.id)).unwrap(), legacy);
+    }
+
+    #[test]
+    fn copy_to_holds_ambiguous_prefix_if_blob_changes_during_second_pass() {
+        use std::io::{Seek, SeekFrom};
+
+        struct MutatingSink {
+            bytes: Vec<u8>,
+            path: PathBuf,
+            mutated: bool,
+        }
+        impl Write for MutatingSink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.bytes.extend_from_slice(bytes);
+                if !self.mutated {
+                    let mut file = fs::OpenOptions::new().write(true).open(&self.path)?;
+                    file.seek(SeekFrom::Start(super::COPY_BUFFER_BYTES as u64))?;
+                    file.write_all(b"PRIVATE KEY-----")?;
+                    self.mutated = true;
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let root = TestDirectory::new();
+        let size = super::COPY_BUFFER_BYTES + 128;
+        let mut store = ArtifactStore::open_with_policy(
+            root.database_path(),
+            policy(
+                size as u64,
+                size as u64,
+                Duration::from_secs(100),
+                Duration::from_secs(100),
+            ),
+        )
+        .unwrap();
+        let mut bytes = vec![b'x'; size];
+        let prefix = b"-----BEGIN ";
+        let start = super::COPY_BUFFER_BYTES - prefix.len();
+        bytes[start..super::COPY_BUFFER_BYTES].copy_from_slice(prefix);
+        let artifact = store
+            .write(
+                ArtifactKind::Durable,
+                size as u64,
+                Cursor::new(&bytes),
+                1_000,
+            )
+            .unwrap();
+        let mut sink = MutatingSink {
+            bytes: Vec::new(),
+            path: root.artifact_path(artifact.id),
+            mutated: false,
+        };
+        assert!(matches!(
+            store.copy_to(artifact.id, 1_001, &mut sink),
+            Err(ArtifactStoreError::SensitiveContent)
+        ));
+        assert!(sink.mutated);
+        assert_eq!(sink.bytes, vec![b'x'; start]);
     }
 
     #[test]

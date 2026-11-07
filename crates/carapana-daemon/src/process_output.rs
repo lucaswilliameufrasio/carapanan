@@ -7,6 +7,7 @@
 #[cfg(unix)]
 pub mod pipes;
 
+use carapana_storage::PrivateKeyMarkerStream;
 use std::collections::VecDeque;
 
 pub const MAX_OUTPUT_TAIL_BYTES: usize = 16 * 1024 * 1024;
@@ -83,6 +84,8 @@ pub struct ProcessOutputCapture {
     stdout: StreamTail,
     stderr: StreamTail,
     accepted_bytes: u64,
+    stdout_markers: PrivateKeyMarkerStream,
+    stderr_markers: PrivateKeyMarkerStream,
 }
 
 impl ProcessOutputCapture {
@@ -92,6 +95,8 @@ impl ProcessOutputCapture {
             stdout: StreamTail::new(),
             stderr: StreamTail::new(),
             accepted_bytes: 0,
+            stdout_markers: PrivateKeyMarkerStream::default(),
+            stderr_markers: PrivateKeyMarkerStream::default(),
         }
     }
 
@@ -107,6 +112,10 @@ impl ProcessOutputCapture {
             .max_capture_bytes
             .saturating_sub(self.accepted_bytes);
         let accepted = chunk.len().min(remaining as usize);
+        match stream {
+            OutputStream::Stdout => self.stdout_markers.scan(&chunk[..accepted]),
+            OutputStream::Stderr => self.stderr_markers.scan(&chunk[..accepted]),
+        }
         let (tail, tail_limit) = match stream {
             OutputStream::Stdout => (&mut self.stdout, self.policy.stdout_tail_bytes),
             OutputStream::Stderr => (&mut self.stderr, self.policy.stderr_tail_bytes),
@@ -130,6 +139,10 @@ impl ProcessOutputCapture {
         self.stdout.bytes.len() + self.stderr.bytes.len()
     }
 
+    pub(crate) fn contains_private_key_marker(&self) -> bool {
+        self.stdout_markers.detected_or_incomplete() || self.stderr_markers.detected_or_incomplete()
+    }
+
     /// At most two slices of raw untrusted bytes, in stream order. Not safe to display/log/share.
     pub fn tail_slices(&self, stream: OutputStream) -> (&[u8], &[u8]) {
         self.tail(stream).bytes.as_slices()
@@ -150,6 +163,13 @@ impl ProcessOutputCapture {
             OutputStream::Stderr => &self.stderr,
         }
     }
+}
+
+/// Narrow defense-in-depth check for a received tail; a negative result does not imply safety.
+pub(crate) fn contains_known_or_incomplete_private_key_marker(bytes: &[u8]) -> bool {
+    let mut markers = PrivateKeyMarkerStream::default();
+    markers.scan(bytes);
+    markers.detected_or_incomplete()
 }
 
 struct StreamTail {
@@ -191,6 +211,75 @@ impl StreamTail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PRIVATE_KEY_MARKERS: [&[u8]; 6] = [
+        b"-----BEGIN PRIVATE KEY-----",
+        b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        b"-----BEGIN RSA PRIVATE KEY-----",
+        b"-----BEGIN DSA PRIVATE KEY-----",
+        b"-----BEGIN EC PRIVATE KEY-----",
+        b"-----BEGIN OPENSSH PRIVATE KEY-----",
+    ];
+
+    #[test]
+    fn should_detect_markers_across_chunks_even_after_tail_eviction() {
+        for marker in PRIVATE_KEY_MARKERS {
+            for split in 1..marker.len() {
+                let mut capture =
+                    ProcessOutputCapture::new(OutputCapturePolicy::new(2, 2, 1024).unwrap());
+                capture
+                    .append(OutputStream::Stdout, &marker[..split])
+                    .unwrap();
+                capture
+                    .append(OutputStream::Stderr, b"other-stream")
+                    .unwrap();
+                capture
+                    .append(OutputStream::Stdout, &marker[split..])
+                    .unwrap();
+                capture
+                    .append(OutputStream::Stdout, b"trailing content evicts marker")
+                    .unwrap();
+                assert!(capture.contains_private_key_marker());
+                assert_eq!(capture.stats(OutputStream::Stdout).retained_bytes, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn should_not_join_distinct_streams_or_scan_rejected_bytes() {
+        let marker = PRIVATE_KEY_MARKERS[0];
+        let split = 6;
+        let mut capture = ProcessOutputCapture::new(OutputCapturePolicy::new(0, 0, 1024).unwrap());
+        capture
+            .append(OutputStream::Stdout, &marker[..split])
+            .unwrap();
+        capture
+            .append(OutputStream::Stderr, &marker[split..])
+            .unwrap();
+        assert!(!capture.contains_private_key_marker());
+        let mut bounded = ProcessOutputCapture::new(OutputCapturePolicy::new(0, 0, 1).unwrap());
+        bounded.append(OutputStream::Stdout, marker).unwrap();
+        assert!(!bounded.contains_private_key_marker());
+    }
+
+    #[test]
+    fn should_reject_an_incomplete_private_key_marker_at_capture_boundary() {
+        for marker in PRIVATE_KEY_MARKERS {
+            for end in b"-----BEGIN ".len()..marker.len() {
+                let mut capture =
+                    ProcessOutputCapture::new(OutputCapturePolicy::new(0, 0, 1024).unwrap());
+                capture
+                    .append(OutputStream::Stderr, &marker[..end])
+                    .unwrap();
+                assert!(capture.contains_private_key_marker());
+            }
+        }
+        let mut capture = ProcessOutputCapture::new(OutputCapturePolicy::new(0, 0, 1024).unwrap());
+        capture
+            .append(OutputStream::Stdout, b"-----BEGIN PUBLIC KEY-----")
+            .unwrap();
+        assert!(!capture.contains_private_key_marker());
+    }
 
     fn tail(capture: &ProcessOutputCapture, stream: OutputStream) -> Vec<u8> {
         let (first, second) = capture.tail_slices(stream);

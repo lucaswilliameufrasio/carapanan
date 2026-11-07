@@ -4034,6 +4034,10 @@ aprovação do Delivery 0; não antecipar runtime para produzir protótipos.
   ilimitados. Quatro regressões locais cobrem fragmentação, EOF, limites e Host exato; a suíte OpenAI
   passou 32 testes. Confirmação da intermitência macOS ainda depende do próximo CI; não foi feita
   inferência ou autenticação real, nem alterada a validação de state/client_id.
+- A orientação de consentimento da CLI exibe o `client_id` separadamente e usa `YOUR_CLIENT_ID`
+  no exemplo de comando, pedindo que o operador aplique as regras de quoting do seu shell. O teste
+  sintético verifica que o identificador não é interpolado no comando; não executa o comando nem
+  comprova exploração real. O gate integral desta alteração permanece pendente no ambiente isolado.
 - A correção de callback foi enviada separadamente em `67099fe`; testes de callback passaram também
   30 execuções locais consecutivas. Após finalizar snapshots, o gate completo com Bubblewrap obrigatório
   passou novamente: 13 unitários de sandbox e doctest de privacidade do bundle, 32 OpenAI, 41 core,
@@ -4478,6 +4482,343 @@ aprovação do Delivery 0; não antecipar runtime para produzir protótipos.
 - Após correção do operador sobre a grafia sem acento, o pacote Cargo da CLI e o executável foram
   renomeados de `carapana-cli`/`carapana` para `carapanan-cli`/`carapanan`. O pacote e binário do
   protótipo continuam separados; `make verify` passou após atualizar invocações e referências.
+- Retomada de segurança em 05/11: respostas HTTP bem-sucedidas com media type inesperado passam a
+  retornar somente o código fixo `client_unexpected_content_type`, sem registrar nem incorporar
+  o valor do header remoto. Headers são entrada não confiável e podem conter dados sensíveis mesmo
+  quando têm caracteres imprimíveis. Isso não constitui proteção geral de conteúdo ou de outputs.
+- `Debug` dos contratos de request, mensagem, evento e erro remoto do provider omite conteúdo e
+  strings não confiáveis, mantendo papel, status e forma do erro para diagnóstico. Os valores seguem
+  disponíveis aos consumidores explícitos; essa proteção não sanitiza serialização, logs manuais,
+  contexto, artifacts ou outros sinks, nem classifica segredos.
+- `Debug` das saídas internas de listagem/busca e do preview de diff também oculta paths, consultas,
+  trechos e diff. Os valores continuam acessíveis pelos campos; a proteção vale apenas para essa
+  formatação de diagnóstico e não permite expor resultados a sinks sem os gates de conteúdo.
+- A geração de previews de diff recusa os cinco marcadores PEM conhecidos em qualquer entrada,
+  inclusive texto fornecido diretamente ou replacement de snapshot, antes de formar a saída. A
+  regra pode recusar exemplos benignos e não torna seguro nenhum outro conteúdo; tools seguem inertes.
+- A busca de workspace marca `truncated` quando uma leitura é recusada por conteúdo protegido,
+  além de contar o path ignorado. Isso sinaliza resultado incompleto sem expor o conteúdo recusado;
+  não demonstra que os demais resultados estejam livres de segredos.
+- Requests IPC e mensagens enfileiradas passaram a ocultar seus campos em `Debug`, inclusive quando
+  aninhados em envelopes/snapshots; o JSON do protocolo não muda e continua contendo os dados
+  necessários à comunicação. Isso não sanitiza a serialização nem outros tipos ou sinks.
+- A proteção nominal de workspace verifica `.pem` e `.key` em cada componente, inclusive diretórios
+  e maiúsculas, antes de leitura, hash ou snapshot; anteriormente um descendente de diretório com
+  essas extensões escapava da checagem. Observação somente de metadados mantém contrato separado.
+  O filtro de nomes não identifica segredos em arquivos de nome comum e não fecha o gate de conteúdo.
+- O mesmo filtro nominal também protege componentes que contenham um dos cinco marcadores PEM
+  conhecidos, inclusive componentes não UTF-8. Testes com arquivos e diretórios reais verificam
+  exclusão da listagem e recusa de leitura/snapshot, sem modificar a origem. Essa regra não cobre
+  outros segredos e pode ocultar exemplos benignos. Observação isolada de metadados mantém contrato
+  separado.
+- Erros de metadata, leitura, listagem e escrita de workspace ocultam paths em `Debug` e `Display`;
+  erros de I/O expõem somente `ErrorKind` nessas formatações e não são fontes encadeadas. Causas de
+  validação aninhadas usam os mesmos diagnósticos redigidos. Variantes e campos estruturados seguem
+  acessíveis por correspondência explícita e podem conter dados sensíveis: não são seguros para log
+  ou UI sem tratamento. O diagnóstico detalhado de I/O fica menos informativo, e isso não protege
+  outros tipos ou sinks. `CommitOutcomeUncertain` continua instruindo inspecionar antes de retry.
+- `Debug` dos metadados de workspace, entradas de diretório, validações e acknowledgments de recovery
+  também oculta paths e fingerprints; listagens e relatórios usam essas formatações. Campos e
+  serialização permanecem inalterados e sensíveis. A regra não é classificação de conteúdo nem
+  proteção automática de outros tipos ou sinks.
+- Erros de abertura do banco de usuário e de IPC também redigem paths e mensagens arbitrárias de
+  I/O/SQLite em `Debug`, `Display` e cadeias de causas. Tipo de I/O e versão de schema não suportada
+  continuam informativos. O detalhe SQLite deixa de aparecer por esse wrapper, mas permanece no
+  campo estruturado; outros tipos de erro não foram sanitizados por isso.
+- `MigrationError` diretamente também omite detalhes SQLite em `Debug`, `Display` e na cadeia de
+  causas, preservando a versão de schema e o erro estruturado, que continua sensível. A regressão
+  sintética falhou antes e passou após; não significa que outros erros SQLite estejam redigidos.
+- A fila persistente recusa antes da transação mensagens contendo, em qualquer campo textual da
+  mensagem (ID, texto, origem e seleção), marcadores PEM de início de chave
+  privada PKCS#8, PKCS#8 criptografada, RSA, EC ou OpenSSH. O daemon devolve erro fechado sem ecoar
+  texto. A regra é apenas uma defesa limitada: recusa inclusive exemplos desses marcadores e não
+  reconhece todos os formatos, codificações, campos ou segredos; não valida mensagens como seguras,
+  não trata dados anteriores e não autoriza conectá-las ao provider ou executar tools.
+- Leitura bounded e snapshot local também recusam arquivos contendo esses cinco marcadores PEM,
+  independentemente da extensão ou de o conteúdo ser UTF-8. A regra é uma recusa parcial, não uma
+  autorização para compartilhar os demais bytes nem protege automaticamente outros sinks ou dados
+  anteriores. Exemplos com esses marcadores também são recusados.
+- Observação com hash recusa os mesmos marcadores durante leitura bounded, inclusive divididos entre
+  blocos, antes de retornar ou persistir o digest. O teste usa arquivo e SQLite reais e verifica que
+  não há evento de observação. Uma revisão legada que reencontre o marcador é classificada insegura;
+  observação só de metadados continua distinta. Os bytes são lidos em memória e outros segredos não
+  são detectados; não há garantia de zeroização nem autorização para compartilhar não-matches.
+- A substituição atômica de workspace recusa os cinco marcadores no conteúdo proposto antes de criar
+  arquivo temporário. Teste com arquivo real verifica preservação da fonte e ausência de arquivos
+  adicionais, seguido de substituição benigna. É um filtro parcial e pode recusar exemplos benignos;
+  não protege outras escritas nem habilita tools.
+- Snapshots de workspace também recusam os cinco marcadores em nomes ou valores de atributos
+  estendidos após a verificação de consistência; `Debug` desses atributos é redigido. Teste Linux
+  usa xattr real e confirma que fonte e atributo não são modificados. Os bytes foram lidos em
+  memória antes da recusa, não há garantia de zeroização, e outros segredos não são detectados.
+- O staging selecionado usa essa leitura protegida. Provas de integração incluem seleção de arquivo
+  permitido seguida de marcador PEM: o lote é recusado, a reserva de staging é liberada e as fontes
+  permanecem intactas. Uma alteração posterior do staging é recusada na verificação de integridade.
+  Essas provas não cobrem formatos desconhecidos nem substituem classificação geral de conteúdo.
+- O guardian de captura recusa enviar ambos os tails quando detecta, nos bytes aceitos de stdout ou
+  stderr, um dos cinco marcadores PEM conhecidos. A detecção mantém estado bounded por fluxo e cobre
+  divisão entre leituras e descarte do tail; a limpeza/reap existente continua independente. O erro
+  é fechado (`HostProtocol`), sem retornar os tails. Não examina bytes além do budget, sequências
+  divididas entre stdout e stderr, outros formatos ou segredos sem marcador; acesso interno aos tails
+  antes da conclusão continua bruto. Não autoriza exposição de nenhum output a sinks externos.
+- O supervisor recusa marcadores PEM conhecidos em executable, cwd e argumentos antes de iniciar
+  o guardian, incluindo paths antes e depois de canonicalização; o host verifica novamente antes
+  do spawn. Testes sintéticos verificam ausência de efeito e de processo criado. Isso não detecta
+  dados construídos ou codificados pelo processo (as fixtures de output fazem exatamente isso),
+  não protege stdin nem substitui sandbox, aprovação ou classificação de segredos.
+- A identidade de sessão associada ao processo também recusa os cinco marcadores conhecidos antes
+  do spawn, usando validação comum aos caminhos normais e com cgroup. Uma regressão com supervisor
+  real verifica ausência de processo e efeito para ID marcado; nenhuma campanha cgroup adicional foi
+  executada para esta revisão. A regra não altera sessões legadas nem autentica quem envia o ID.
+- Na conclusão da captura, prefixos ainda compatíveis com marcador conhecido a partir de
+  `-----BEGIN ` também são recusados, inclusive quando budget, cancelamento, timeout ou EOF
+  interrompem o marcador. Isso pode recusar saída benigna incompleta; não examina bytes não aceitos.
+  Testes do supervisor/guardian real verificam recusa de marcador completo e truncado pelo budget,
+  além do término do grupo próprio. Não é prova de classificação geral ou proteção de outros sinks.
+- Ingestão de artifacts novos recusa antes da finalização os mesmos marcadores PEM, inclusive entre
+  leituras, e prefixos incompletos no EOF a partir de `-----BEGIN `. O fluxo usa reserva e cleanup
+  existentes: chunks anteriores podem ter sido escritos no blob privado pendente; falha de cleanup
+  permanece erro e requer reconciliação, não prova apagamento. A regra não protege artifacts antigos,
+  outros formatos ou conteúdo sem marcador e pode recusar exemplos benignos; não substitui o gate geral.
+- Na ingestão de artifacts, o sufixo que ainda pode formar um marcador conhecido fica retido em
+  memória bounded até ser resolvido, evitando gravar prefixos fragmentados antes da detecção. Bytes
+  anteriores que não correspondem a esse prefixo ainda podem chegar ao blob privado pendente; a
+  regra não identifica segredos desconhecidos nem garante remoção quando o cleanup falha.
+- `copy_to` verifica os mesmos marcadores na primeira leitura de artifacts legados antes de escrever
+  no destino e volta a verificá-los na segunda leitura. Blob legado sintético íntegro com marcador
+  dividido entre blocos é recusado com destino vazio e sem apagá-lo. Alteração externa concorrente
+  durante a segunda leitura ainda pode produzir saída parcial antes do erro: o caller deve usar
+  destino privado transacional e só expor após sucesso. Isso não é classificação abrangente.
+- Na segunda leitura de `copy_to`, prefixos ambíguos de marcadores conhecidos ficam retidos em
+  memória até serem resolvidos; o prefixo final só é escrito após conferir tamanho e digest. Uma
+  regressão muta o próximo bloco durante a cópia e confirma que o prefixo não chega ao destino.
+  Bytes anteriores ainda podem ser escritos antes de falhas; destino privado transacional continua
+  obrigatório e o filtro não identifica todos os segredos.
+- A API `ArtifactStore::read_verified` oferece alternativa em buffer volátil com limite explícito:
+  só retorna os bytes se as duas passagens de `copy_to` concluírem, sem expor resultado parcial ao
+  chamador. Testes SQLite/filesystem cobrem limite, expiração e integridade; teste sincronizado altera
+  o blob na segunda passagem e confirma erro sem retornar buffer. Tamanho registrado acima do limite é
+  recusado antes de abrir o blob. O limite é de payload, não de RSS ou I/O total, o buffer não
+  garante apagamento seguro e o conteúdo não está classificado ou autorizado para divulgação. A API
+  não está conectada à jornada real nem substitui a destinação transacional de `copy_to`.
+- `read_verified` retorna `VerifiedArtifactBytes` opaco em vez de `Vec<u8>`: não implementa `Debug`,
+  `Clone` ou serialização, e `as_bytes` exige acesso explícito. Essa alteração muda o tipo de retorno;
+  não impede divulgação por acesso explícito, não apaga memória e não substitui o gate de conteúdo.
+- O contrato de aprovação exata agora mantém expiração observada de forma irreversível compartilhada
+  entre request e token; regressões reproduziram reativação com relógio regressivo antes da mudança.
+  Isso não autentica UI/IPC nem substitui relógio confiável e revalidação no ponto de efeito.
+- O mesmo contrato invalida a aprovação ao observar tempo regressivo antes do prazo, comparado ao
+  maior instante válido entre criação, decisão e revalidação. Duas regressões reproduziram aceitação
+  indevida; chamadas concorrentes fora de ordem podem falhar fechadas. Isso não torna efeito atômico.
+- O contrato separado `AuthorizationGrant` também fecha permanentemente após expiração observada
+  ou regressão do tempo válido em relação à criação/uso anterior. Divergências de escopo antes do
+  prazo não consomem nem avançam o relógio; igualdade é aceita. Isso não autentica a origem do
+  operador nem conecta grants ao runtime ou elimina a necessidade de relógio confiável.
+- O transporte Unix verifica o UID efetivo do peer no servidor antes de ler requests e no cliente
+  antes de enviar dados. Linux usa `SO_PEERCRED`; macOS usa `getpeereid`; erro, UID diferente ou
+  plataforma sem suporte implementado falham fechados. São necessárias as features `socket` e `user`
+  do `nix` existente; lockfile atualizado offline. Não identifica operador nem isola processos do
+  mesmo UID; aprovação humana e gates de conteúdo continuam independentes.
+- No loop multiplexado IPC, conexões sem attach devem completar o primeiro frame em cinco segundos;
+  após attach, um frame iniciado tem o mesmo prazo absoluto, que bytes adicionais não renovam.
+  Attachments ociosos sem frame parcial permanecem abertos. A mitigação não limita attachments
+  ociosos, não garante justiça e não autentica
+  o operador. O limite existente de 128 clientes continua compartilhado pelo processo.
+- O loop IPC limita cada iteração a 32 aceitações e cada cliente a oito leituras de até 8 KiB,
+  deixando trabalho adicional para a iteração seguinte. Testes com sockets locais exercitam ambos
+  os limites. Não são garantias de latência, capacidade, fairness ou resistência a clientes do mesmo
+  UID; attachments ociosos ainda podem ocupar todas as vagas e não foi executado teste de carga.
+- Respostas IPC pendentes têm prazo absoluto de cinco segundos, iniciado quando a fila de saída
+  vazia recebe uma resposta e não renovado por escritas parciais; o prazo reinicia somente quando a
+  fila volta a esvaziar. Isso pode desconectar consumidores lentos ou com fila continuamente ativa;
+  o loop existente desvincula attachments ao fechar. Teste bounded satura o buffer real do socket,
+  anexa uma sessão e simula vencimento, exercitando o mesmo cleanup de attach usado pelo loop;
+  não é campanha de carga nem teste temporal ponta a ponta e não substitui controle de acesso.
+- Erros JSON dos frames IPC e do guardian são convertidos para categorias fechadas, sem guardar o
+  erro do parser, que pode refletir variantes não confiáveis em `Debug`, `Display` ou `source()`.
+  Regressões sintéticas cobrem os dois protocolos. Isso não sanitiza outras fontes de erro nem
+  classifica conteúdo válido dos frames.
+- Erros JSON de sessões persistidas também retornam categoria fechada sem reter dados do parser;
+  uma regressão em SQLite isolado verifica que `Debug`, `Display` e `source()` não refletem evento
+  malformado e que o registro original não é alterado. Outros erros e sinks continuam independentes.
+- O adapter não considera concluído um stream cujo evento `response.completed` não inclua
+  `response.status=completed`: status ausente, divergente ou payload vazio falham fechados. Deltas
+  anteriores podem ter sido emitidos e permanecem provisórios; isso não é gate de segredos. Testes
+  usam servidor local sintético, não repetem o smoke remoto nem conectam a jornada de sessões.
+- Antes de iniciar HTTP de inferência, o adapter recusa cinco marcadores PEM conhecidos nos campos
+  enviados de modelo e conteúdo de cada mensagem, com erro local fechado. O teste observa que o
+  listener local não recebe conexão. Marcadores divididos entre campos, outros formatos e credenciais
+  sem esses marcadores não são cobertos; um não-match não significa segurança nem consentimento.
+- Eventos completos de tool do provider são recusados antes da entrega ao consumidor quando ID,
+  nome ou argumentos contêm algum desses marcadores. Uma regressão usa servidor HTTP local; tools
+  permanecem inertes. Essa verificação dos campos não cobre marcadores entre campos ou outros segredos.
+- Argumentos de tool que sejam JSON válido também são verificados após uma decodificação, incluindo
+  chaves e valores aninhados, para recusar marcadores conhecidos escapados. Testes exercitam servidor
+  HTTP local e entradas benignas. Argumentos que não sejam JSON válido são recusados antes da entrega.
+  JSON novamente codificado dentro de strings e outros segredos não são classificados; não há
+  validação por schema da ferramenta, e nenhuma tool é executada ou autorizada por essa verificação.
+- Objetos JSON nos argumentos também recusam chaves duplicadas em qualquer nível antes de sua
+  conversão para `Value`, inclusive nomes equivalentes após escapes; isso evita descartar um valor
+  anterior durante a verificação. O limite de 64 KiB e o limite de profundidade do parser continuam
+  aplicáveis. Testes incluem stream HTTP local; a regra não é validação de schema nem autenticação.
+- Eventos SSE JSON externos também recusam chaves duplicadas antes da conversão para `Value`,
+  inclusive nomes equivalentes por escapes e objetos aninhados. Testes HTTP locais cobrem status
+  conflitantes e deltas duplicados; não provam classificação geral ou integridade do provider.
+- Quando SSE traz nome de evento específico e `type` textual no JSON, o adapter recusa divergência
+  antes de interpretar o payload; o evento genérico `message` e JSON sem `type` continuam aceitos
+  conforme os demais contratos. Testes usam servidor HTTP sintético, não confirmam comportamento do
+  provider real e não substituem autenticação ou classificação de conteúdo.
+- Quando o campo JSON `type` está presente mas não é texto, o adapter recusa o evento antes de
+  processar conclusão ou delta, em vez de usar o nome SSE como fallback; campo ausente continua
+  podendo usar o nome SSE. Esta validação não autentica a origem nem cobre todo o schema do provider.
+- Respostas de sucesso do catálogo de modelos também recusam JSON com chaves duplicadas antes de
+  selecionar modelos. Testes HTTP locais incluem slug, visibilidade e lista duplicados; isso não
+  autentica o provider nem comprova suas capacidades, e erros HTTP seguem tratamento separado.
+- IDs e nomes de modelos listados também recusam os cinco marcadores PEM conhecidos após decodificar
+  JSON; a resposta inteira falha sem retornar catálogo parcial. Isso não identifica outros segredos,
+  não autentica os dados e não verifica metadados de modelos omitidos do catálogo listado.
+- Deltas de texto retêm sufixos compatíveis com cinco marcadores PEM conhecidos até confirmação;
+  marcador completo ou prefixo significativo no término falha fechado. Uma tool call que interrompa
+  prefixo pendente também é recusada para preservar ordem. Texto anterior já pode ter sido entregue;
+  outras credenciais e marcadores divididos entre campos não são detectados. Isso não é classificação
+  geral nem autoriza integrar provider a sessões ou executar tools.
+- Texto do smoke na CLI escapa controles bidirecionais Unicode além dos controles de terminal;
+  o catálogo remoto rejeita nomes de modelos com esses caracteres. Isso reduz spoofing visual,
+  não classifica segredos nem assegura que outras telas ou caminhos de saída estejam protegidos.
+- A CLI textual escapa controles de terminal e bidi nos identificadores e paths de sessões/recovery,
+  nos eventos exibidos e no erro final em stderr. A saída JSON mantém os valores originais para
+  consumidores de máquina. Isso reduz spoofing nesses caminhos e não classifica segredos.
+- A TUI também escapa controles e bidi no título, linhas e diálogos no momento da renderização,
+  preservando estilos e valores internos usados no IPC. O teste usa TestBackend; isso não é auditoria
+  visual completa nem impede exibição de segredos em texto sem controles.
+- Para sessões legadas, a TUI oculta linhas ou títulos contendo cinco marcadores PEM conhecidos,
+  inclusive marcador dividido entre spans de uma linha. O histórico e os dados recebidos por IPC
+  não são alterados nem apagados. A regra não cobre outros segredos, marcadores divididos entre
+  linhas ou sinks fora da TUI; pode ocultar exemplos benignos e não constitui classificação geral.
+- O IPC do daemon recusa, antes de escrever qualquer byte da resposta atual, frames serializados que
+  contenham cinco marcadores PEM conhecidos. A conexão fecha sem novo código de protocolo; em attach
+  o cleanup libera a presença. Testes exercitam mensagem legada sintética e sessão real, preservando
+  o histórico. Respostas anteriores podem já ter sido entregues; operações mutáveis podem ter ocorrido
+  antes da recusa, portanto o cliente deve reconciliar estado antes de repetir. A regra pode recusar
+  exemplos benignos e não detecta segredos de outros formatos, codificações ou entre campos.
+- Requests IPC também são verificados após decodificação JSON e antes do despacho de efeitos;
+  reserializar o valor tipado impede contorno por escapes Unicode de marcadores conhecidos. Um
+  teste com sessão/socket reais comprova que hibernação recusada não altera status nem eventos.
+  A conexão é fechada; a regra é parcial, pode recusar exemplos benignos e não examina chamadas
+  diretas internas ao runtime nem prova que texto sem marcador seja seguro.
+- No cliente IPC, requests de sessão/attach são verificados antes de conectar e respostas são
+  verificadas após decodificação e antes de retornar ao consumidor. Testes incluem peer sintético
+  de mesmo UID e marcador com escape JSON. Esse filtro é parcial, não autentica o peer e não evita
+  que bytes recebidos entrem em memória; recusa de resposta após envio deixa resultado de efeito
+  potencialmente incerto, exigindo reconciliação antes de repetir.
+- Na consulta de catálogo do adapter, slug, nome de modelo e metadados de erro retornados ao chamador
+  não podem conter literalmente o token de acesso usado na consulta; a resposta é recusada sem expor
+  esses metadados. Teste HTTP local sintético cobre também escape JSON. A regra pode recusar coincidências
+  benignas e não cobre outros segredos, token transformado/fragmentado, streaming ou o gate geral.
+- No texto SSE do adapter, o token de acesso literal é identificado mesmo dividido entre deltas;
+  um sufixo que possa ser início do token fica retido e uma conclusão com prefixo incompleto é recusada.
+  Testes locais cobrem splits, sobreposição e escape JSON; a retenção é limitada ao token de até
+  16.384 bytes. Prefixos benignos, até de um byte ao finalizar, podem causar recusa. Isso não cobre
+  token transformado, outros segredos, campos de tool call ou metadados de erro por si só, nem recolhe texto já
+  entregue; não é gate de conteúdo completo e não ativa tools.
+- Nos metadados de erros HTTP e SSE do streaming, `request_id`, código e parâmetro extraídos são
+  recusados se contiverem literalmente o token de acesso ativo; retorna erro local sem esses campos.
+  Testes com servidor HTTP sintético cobrem cabeçalho, corpo e escape JSON, mantendo metadados benignos.
+  Não detecta token dividido entre campos ou transformado, outros segredos ou tool calls; pode recusar
+  coincidências benignas e não conclui o gate geral de conteúdo.
+- Tool calls recebidas no streaming são recusadas antes da emissão quando o ID, o nome ou argumentos
+  contêm literalmente o token ativo, inclusive chaves/valores da estrutura JSON decodificada uma vez.
+  Testes HTTP sintéticos cobrem escapes e estrutura aninhada; não executam tools. A verificação não
+  cobre token dividido entre campos, transformado ou em JSON adicional codificado dentro de strings,
+  nem outros segredos. Coincidências benignas podem ser recusadas; ausência de match não autoriza execução.
+- Antes de construir ou enviar a requisição de streaming, o adapter recusa o token de acesso ativo
+  no modelo ou nas mensagens, inclusive quando dividido entre mensagens na ordem original ou nos
+  grupos reordenados de system/input. Teste sintético verifica que não há conexão TCP. A concatenação
+  conservadora pode recusar coincidências benignas; prefixo incompleto isolado, token transformado,
+  fragmentos fora dessas ordens e outros segredos não são cobertos. Não é o gate geral de conteúdo.
+- O `Debug` dos descritores, seleção resolvida, catálogo e modelos ChatGPT redige metadados arbitrários,
+  incluindo chaves do mapa. Testes sintéticos confirmam que os valores operacionais permanecem intactos;
+  isso não protege acesso direto nem substitui classificação de conteúdo.
+- A TUI não interpola respostas IPC inesperadas nos erros de listagem de sessões, atenção, revisão
+  de workspace e confirmação de recovery. Teste com peer sintético verifica que campo privado não
+  aparece no erro nem na renderização simulada; nesses casos, operações mutáveis avisam da incerteza.
+  Respostas válidas e outros formatos de conteúdo ainda exigem o gate geral.
+- A CLI também não interpola respostas incompatíveis nos erros das consultas de sessões, atenção e
+  revisão de workspace; códigos de erro fechados do daemon continuam visíveis. Um peer sintético
+  testa ausência de campo privado em stdout/stderr. Isso não classifica respostas válidas.
+- Na CLI, erros de respostas incompatíveis de revisão prévia, confirmação de caminho e retomada de
+  recovery também não ecoam o payload. Após confirmação ou retomada, falha de transporte ou resposta
+  incompatível é tratada como potencialmente incerta, com orientação de inspeção antes de repetir;
+  não há retry automático. Teste IPC sintético não prova commit após perda de resposta.
+- A CLI verifica se o caminho reconhecido corresponde ao solicitado (semântica de `Path`) e se a
+  sessão retomada tem o ID solicitado. Uma divergência é incerta, não sucesso, e não é ecoada;
+  testes usam peer sintético. Isso não autentica o peer nem prova presença humana; os testes da CLI
+  não cobrem a TUI.
+- Na CLI, hibernação e wake exigem que o ID confirmado corresponda ao solicitado; resposta divergente
+  ou perda de transporte é tratada como resultado incerto, sem retry automático. Teste IPC sintético
+  cobre essas respostas, mas não comprova commit seguido de perda nem autentica o peer.
+- Na TUI, hibernação e wake também avisam sobre resultado incerto em resposta incompatível ou perda
+  de transporte e orientam inspecionar antes de repetir. Uma nova mutação de hibernação/wake da mesma sessão fica bloqueada até atualizar seu
+  snapshot. Regressão cobre falha, snapshot divergente e liberação com daemon/SQLite reais, mantendo
+  bloqueios de outras sessões; proxy IPC também testa perda de resposta após commit nas duas operações.
+  PTY com daemon real verifica perda após hibernação, bloqueio, refresh e restauração do terminal;
+  não cobre wake nessa jornada PTY. O bloqueio é volátil e não autentica o peer.
+- Durante a reconciliação de hibernação/wake, a TUI também recusa snapshot com sequência inferior à
+  observada antes do pedido incerto, mantendo o limite por sessão. Sequência igual é permitida e não
+  prova frescor; testes cobrem sequência inferior e navegação, mas não essa condição em PTY.
+- Erros tipados do daemon em hibernação/wake são tratados pela CLI e TUI como potencialmente incertos;
+  preservam o código e a TUI bloqueia novas tentativas até reconciliação. Testes de peer sintético não
+  simulam commit seguido de erro tipado.
+- O cliente IPC compartilhado rejeita snapshot de attachment cujo ID difere da sessão solicitada,
+  antes de entregá-lo ao consumidor. Testes com peer sintético e reconciliação da TUI cobrem a
+  divergência; a comparação não autentica o peer nem garante que outros dados sejam confiáveis.
+- Diagnósticos `Display`, `Debug` e `source` de erros de I/O do supervisor de processo não propagam
+  texto arbitrário aninhado; teste sintético cobre também erro de execução que o envolve. O payload
+  continua disponível a quem extrai explicitamente a variante, e isso não é classificação de conteúdo.
+- `Debug` de `OwnedProcessInfo` omite identificadores arbitrários de processo/sessão e mantém PID,
+  grupo e política para diagnóstico. Campos originais continuam acessíveis; isso não classifica dados.
+- `Debug` de sessões persistidas, eventos e associações de pausa oculta IDs e payloads arbitrários;
+  teste SQLite sintético verifica ainda que valores operacionais e serialização são preservados.
+  Isso não protege os campos acessados diretamente nem conclui o gate de conteúdo.
+- `SessionStoreError::Sqlite` não inclui o erro SQLite bruto em `Display`, `Debug` ou `source`;
+  regressão sintética cobre texto arbitrário. A variante permanece acessível programaticamente e
+  sua extração explícita ainda pode revelar detalhes; isso não substitui o gate de conteúdo.
+- Erros SQLite e I/O do armazenamento de artefatos também ocultam detalhes nas representações e em
+  `source`, preservando a variante, o ID de commit incerto e os diagnósticos de migração já redigidos.
+  O erro bruto ainda é acessível por extração explícita da variante; não é classificação de conteúdo.
+- O resumo explícito de conta oculta identificadores que contenham literalmente tokens de acesso,
+  refresh ou ID da própria conta, sem mudar credenciais internas. Isso pode ocultar coincidências
+  benignas e não cobre outros segredos, transformações, fragmentação ou tokens de outras contas.
+- Na listagem conjunta de contas, os identificadores também são comparados aos tokens das demais
+  contas carregadas antes da saída textual ou JSON. Teste end-to-end Linux com arquivos sintéticos
+  verifica ambas as saídas e preservação dos arquivos; a comparação cresce com o número de contas e
+  não foi medida sob carga. Sign-in
+  isolado só conhece os tokens da própria conta; não há classificação geral de segredos.
+- As cinco variantes de feed IPC validam ordem crescente dos eventos, limites do cursor e avanço
+  quando `has_more` está ativo. Lacunas e páginas vazias com avanço são aceitas porque feeds legados
+  filtram eventos; essas verificações não comprovam completude do histórico nem autenticam o peer.
+- No feed persistido, uma página final é recusada se terminar antes da sequência do snapshot; eventos
+  lidos além dessa sequência também são recusados. Regressão com SQLite cobre ambas as corrupções;
+  a consulta não valida eventos anteriores ao cursor fornecido. Teste com daemon, IPC e SQLite reais
+  confirma que os cinco feeds retornam `StorageUnavailable` ao faltar a cauda sem modificar o snapshot.
+- A TUI também correlaciona o caminho reconhecido e o ID da sessão retomada; divergência ou perda de
+  transporte produz aviso de resultado incerto e mantém a revisão em memória. Teste com peer sintético
+  não comprova commit SQLite após a perda, não autentica o peer e não substitui inspeção antes de retry.
+- A criação direta de sessão no storage também recusa paths de workspace com os cinco marcadores PEM
+  conhecidos antes da transação. O teste usa diretórios e SQLite reais, verifica ausência de sessão e
+  evento e aceita um path benigno. Não varre registros legados nem outros campos, e pode rejeitar
+  nomes benignos; não constitui classificação geral de segredos.
+- IDs de novas sessões com os mesmos marcadores também são recusados antes da transação. Leitura de
+  dados legados mantém contrato separado: testes IPC constroem fixture SQLite sintética anterior ao
+  gate com o `rusqlite` já usado no workspace como dependência de teste do daemon. Não há migração
+  ou remoção de dados antigos; outros formatos de segredos continuam fora da regra.
+- Observações de arquivos persistidas, com ou sem hash, também recusam antes da transação paths
+  contendo esses marcadores. O teste reabre SQLite e verifica snapshot/eventos preservados e
+  observação benigna; em Linux inclui nome não UTF-8. A observação isolada de metadados mantém
+  contrato separado. Não varre dados legados nem detecta outros tipos de segredos.
+- A CLI de smoke não imprime mais deltas remotos arbitrários: aguarda conclusão, limita a resposta
+  a 1 KiB e só emite a frase sintética fixa após correspondência. Texto divergente, tool call ou erro
+  não são ecoados. O adapter geral continua streaming; não há gate geral de conteúdo implementado.
 
 ---
 
@@ -4493,6 +4834,27 @@ Implementar:
 - compaction;
 - provider adaptation;
 - archived summaries.
+
+Primitive isolada `carapana-core::context_budget` compara um limite superior ou contagem exata
+**declarada pelo chamador para a requisição integral** com janela e reserva de saída explícitas;
+estimativas e contagem desconhecida resultam em `Unverified`. Testes cobrem limites e overflow.
+Não tokeniza, autentica a contagem, escolhe defaults, lê arquivos, compacta ou envia contexto; somar
+contagens por mensagem pode não refletir a serialização específica do provider. Antes de integração,
+é necessário contabilizar framing, definições de tools e overhead real do modelo e cumprir os gates
+de conteúdo e autorização. Esta primitive não conclui o Context Engine nem é gate operacional.
+A CLI expõe essa aritmética sem daemon em `context-budget --window N --output-reserve N`, com
+`--upper-bound N` ou `--estimate N` opcionais e mutuamente exclusivos. A contagem é declarada pelo
+operador e não é autenticada; estimativa ou ausência de contagem retornam `unverified` e o resultado
+não autoriza envio. A consulta não tokeniza, não lê contexto e não chama providers.
+O opt-in `--require-fit` retorna código de erro quando a declaração excede o limite ou não permite
+verificação; sucesso significa apenas que o limite declarado cabe, não que a contagem seja confiável.
+Outra primitive isolada, `carapana-core::context_compaction`, verifica uma proposta por inventário:
+cada ID informado precisa de uma decisão única, e itens de L0, L1 ou marcados essenciais só aceitam
+`Keep`. É uma restrição conservadora; a função não lê nem compacta contexto, não valida a completude
+do inventário, identidade/conteúdo efetivo ou qualidade semântica de resumos, nem autoriza efeitos.
+Sem integração à jornada, essas verificações não garantem preservação real ou concluem o delivery.
+O inventário deve conter ao menos um item declarado de L0 e um de L1; a ausência é recusada. A mera
+presença desses rótulos não prova que políticas, objetivo ou demais itens tenham sido inventariados.
 
 Compactação automática visível não apaga histórico; preservar objetivo/plano/autorizações/
 trabalho pendente. Pausar quando não houver preservação segura. Integração real ai-memory
@@ -4523,6 +4885,13 @@ Aplicar regras de Yolo, limites de diretório e permissões persistentes de PD-0
 ---
 
 # 161. Delivery 7 — Built-in Engineering Skills
+
+A CLI disponibiliza `skills list`, `skills show testing` e `skills show maintainability` como referências
+estáticas consultadas manualmente, sem daemon, carregamento de contexto ou execução.
+`skills match --topic ...` sugere referências com base apenas em tópicos explícitos reconhecidos,
+sem interpretar tarefas. Não implementa
+matcher automático, enforcement, skills de usuário/projeto nem as demais skills; Delivery 7 continua
+aberto.
 
 Implementar:
 
@@ -4558,6 +4927,453 @@ Implementar:
 Validação incompleta pausa fila. Doom loops usam defaults 3 tentativas → diagnóstico/
 mudança de estratégia, mais 3 sem progresso → pausa, inclusive em Yolo. Só evidência
 real de avanço reinicia contador; não confundir com retries temporários do provider.
+
+Primitive isolada `carapana-core::completion` agrega as seis categorias de §101: todas começam
+incompletas, falha prevalece e aprovação requer todas aprovadas; avanço explícito e estritamente
+crescente de revisão retorna tudo a incompleto e recusa observações de outra revisão. Cada categoria
+usa token não clonável vinculado ao gate, revisão e tentativa mais recente; início de nova tentativa
+invalida o resultado anterior. Esgotamento da geração também invalida tentativas em voo e mantém a
+categoria incompleta até uma nova revisão. Ela não prevê exceções nem descobre ou executa validações, verifica proveniência,
+persiste evidência, observa mudanças automaticamente ou pausa fila. Os resultados são afirmações
+do chamador, não prova. Integração futura deve tratar aplicabilidade, origem confiável e invalidação
+antes de poder usar esse resultado como gate operacional; nenhuma tool é habilitada.
+
+No coordenador mock `SessionEngine`, conclusão com falha, validação incompleta ou aprovação
+pendente pausa e preserva a mensagem ativa e a fila. Cada mensagem tem gate próprio; uma declaração
+de sucesso também pausa se o gate estiver incompleto ou falho, concluindo apenas quando todas as
+categorias foram declaradas aprovadas pelo chamador. Um token de outra mensagem não é aceito.
+Ao pausar, o mock descarta o gate e invalida todas as observações e tentativas anteriores; após
+retomar, exige verificações novamente. Esta é uma política conservadora apenas do mock.
+Retomada explícita e declarações do mock não autenticam operador nem comprovam validação. Esse
+contrato não está ligado ao daemon persistente ou ao executor e não conclui o gate operacional.
+
+No storage persistente, `complete_active_message` pausa resultados diferentes de sucesso, preserva
+a mensagem ativa e a fila e registra o motivo tipado num evento novo e no snapshot. O catálogo
+avança de v12 para v13 para impedir que binários antigos aceitem os novos registros. Eventos e
+snapshots antigos mantêm seu significado; testes exercitam migração, reabertura e replay. O evento
+IPC v3 continua `Paused` sem novos campos; consulta read-only opt-in retorna motivo e sequência,
+que a TUI compara com o snapshot para indicar dados desatualizados. Quando indisponível, mostra
+aviso em vez de alegar ausência de motivo. Daemon antigo não reconhece a consulta; fallback ainda
+requer verificação com binário antigo real. Retomada autorizada e gate operacional permanecem
+pendentes. Nenhuma tool é conectada por essa mudança.
+Antes de `start_next_message`, o snapshot completo deve corresponder ao replay validado na mesma
+transação; divergência aborta antes de gravar início. Testes SQLite cobrem alterações de cabeça e
+restante da fila, omissão, ordem, lacuna de eventos e dois inícios concorrentes. O catálogo v14
+adiciona índices e impede abertura por binários antigos; migração v13 foi testada com fixture local.
+Replay integral não autentica eventos nem foi medido sob carga para início de mensagem. Futuras
+remoções e reordenações exigem eventos de replay e contrato IPC compatível explícitos.
+Antes de enfileirar, o snapshot completo também deve corresponder ao replay na mesma transação;
+regressão SQLite cobre alteração ou omissão de trabalho ativo sem gravar mensagem ou evento novo.
+Essa comparação não autentica o histórico nem substitui os gates de conteúdo e execução.
+**Limitação operacional aberta:** nove mensagens sintéticas de 8 KiB são aceitas pelo daemon e
+persistidas, mas fazem o attachment integral exceder o frame IPC de 64 KiB; teste opt-in com daemon e
+SQLite reais caracteriza a falha. A fila não é apagada, mas CLI/TUI ainda não conseguem obter esse
+snapshot integral. É necessário acesso paginado consistente com versões, sem descartar dados aceitos;
+não é uma jornada concluída nem um limite de produto aprovado.
+`queue-timeline SESSION [--after N]` consulta sem attachment até 16 tipos de evento, sequências e
+horários por página; não retorna IDs ou payloads. A CLI valida a sequência e os tipos conhecidos antes
+de exibir JSON; `--text` oferece apresentação humana com o próximo cursor. `--event-type` filtra
+somente a página apresentada, preservando o cursor global e `has_more` mesmo se não houver resultado.
+Teste com daemon e SQLite
+reais cobre 21 eventos de uma fila maior que o frame e zero
+attachments. A leitura ainda carrega payloads no daemon, não prova replay integral ou autenticidade;
+metadados podem ser sensíveis e daemons anteriores não reconhecem a operação.
+A TUI oferece a mesma visão validada pela tecla `e` na lista de sessões, com `n` para continuar, `p`
+para voltar pelos cursores percorridos e `r` para reiniciar; testes de estado e de PTY com daemon e
+SQLite isolados cobrem ida e volta e ausência do payload sintético. O PTY não monitora attachments
+intermediários. Os cursores são voláteis e crescem com a navegação.
+As teclas `f`/`F` percorrem os tipos de evento e `a` remove o filtro local; páginas sem correspondência
+continuam navegáveis, pois o cursor e `has_more` abrangem todos os eventos da página original.
+A renderização limita a rolagem ao fim da página para não apagar visualmente os eventos. O contador
+de navegação usa o limite da última renderização; teste de regressão cobre excesso, subida imediata e
+redimensionamento. A rolagem e os filtros não foram exercitados pelo novo PTY específico.
+O IPC opt-in `queue_item_page` lê uma mensagem por índice sem attachment: a primeira consulta usa
+índice zero; as seguintes informam a sequência recebida e retornam conflito se a sessão mudar. O
+resultado `item_too_large` indica que a resposta JSON serializada excede o frame, sem apagar ou
+modificar o item. Testes com daemon e SQLite reais cobrem fila de nove itens, conflito e expansão JSON
+de conteúdo legado. Esse resultado não permite ler itens individuais excessivos; paginação de conteúdo
+e integração CLI/TUI continuam pendentes. A leitura carrega e verifica o snapshot completo internamente.
+O contrato opt-in `queue_item_fragment` expõe sequências de até 4096 bytes do JSON de um item,
+vinculadas à versão da sessão; mudança entre fragmentos retorna conflito. Teste com IPC e SQLite reais
+reconstitui item maior que o frame e verifica conflito e recusa de marcador PEM antes da fragmentação.
+Cada chamada carrega e reserializa o item inteiro e seu custo não foi medido. Essa proteção PEM é
+parcial e não autentica o peer nem classifica outros segredos.
+O cliente IPC agora monta fragmentos com orçamento explícito e valida índice, offset, sequência,
+total e avanço antes de retornar o item. A CLI oferece `queue-item SESSION --max-bytes N`, com
+`--index` e `--expected-sequence` para páginas seguintes. Uma fila vazia no índice zero retorna sua
+sequência e `has_more: false`, sem campo `item`; o índice imediatamente após o último item também
+retorna página terminal quando acompanhado da sequência esperada. Índice além do fim, continuação
+sem sequência e versão desatualizada são recusados. Testes cobrem daemon/SQLite reais e resposta IPC
+inconsistente. A saída JSON de um item contém texto e seleção e deve
+ser tratada como conteúdo sensível. Erro de orçamento não modifica a fila.
+`queue-identity SESSION --index N --expected-sequence S` consulta somente ID, índice, sequência e
+`has_more`, sem imprimir texto ou seleção, validando a resposta; no índice zero a sequência pode ser
+omitida. Nesse caso a inicialização usa a operação opt-in `QueueHeadIdentity`, que retorna apenas
+metadados em uma requisição; não classifica segredos nem evita o replay integral no daemon. Fila vazia
+retorna sequência e `has_more: false`, sem ID; daemon antigo que não reconheça a operação não tem fallback. Testes cobrem item legado
+acima de 1 MiB e verificam que a requisição inicial não pede fragmentos.
+`queue-identities SESSION --limit N` lista uma página de até 64 IDs sem retornar texto ou seleção;
+`--index` e `--expected-sequence` permitem continuação na mesma versão. A CLI não imprime página
+parcial em conflito. A opção `--text` exibe uma página humana nos dois modos, escapando caracteres de
+controle e bidi; IDs ainda podem conter informações sensíveis. Testes cobrem paginação com
+daemon/SQLite e conflito em peer sintético. O limite
+é por consulta, não limite retroativo da fila; cada ID exige replay no daemon e seu custo não foi medido.
+O storage também disponibiliza `queue_identities_at`, que obtém até 64 IDs de uma mesma sessão
+verificada, com cursor e sequência esperada; teste SQLite cobre paginação e conflito. Ainda não está
+ligado ao IPC/CLI: seu limite é de quantidade, não de bytes serializados, e uma integração deve
+respeitar o limite de frame sem descartar IDs legados. O snapshot e replay completos são carregados.
+O IPC opt-in `QueueIdentitiesPage` agora transporta a página de uma versão: conta bytes das strings
+JSON até orçamento de 60 KiB para reservar espaço ao envelope no frame de 64 KiB. Um ID que não cabe
+encerra a página anterior com `has_more`; se for o primeiro, retorna `IdentityTooLarge` sem modificar
+o dado. Teste com daemon/SQLite reais cobre truncamento de página, IDs grandes, escapes e conflitos.
+A CLI usa o caminho anterior por padrão; `queue-identities --ipc-page` escolhe explicitamente a nova
+operação e rejeita resposta incompatível sem fallback automático. O cliente valida sequência, índice,
+quantidade, IDs duplicados ou vazios e avanço; testes cobrem peer incompatível e paginação real.
+Não há limitação retroativa do storage, o replay segue integral e
+o peer de mesmo UID não é autenticado.
+A TUI permite inspeção por páginas pela tecla `p` na lista, sem attachment integral; `n` e `p` navegam, `r` reinicia
+após conflito. O item anterior fica marcado como desatualizado em caso de erro. O limite de montagem é
+1 MiB de JSON por item, sem alterar o item persistido. Itens maiores são apresentados por identidade
+em visão somente leitura, permitindo prosseguir para outras páginas; a TUI verifica versão e identidade
+após receber fragmento inicial limitado. Teste com daemon/SQLite cobre navegação e conflito, não PTY
+específico ou peer adversário; o daemon ainda carrega snapshot/replay completos. Um diálogo de rascunho
+aberto impede entrada neste modo; teste com daemon real cobre fila grande, conflito e preservação do
+diálogo, e PTY cobre abertura e saída da visão. Quando o conteúdo é recusado pelo filtro existente, a TUI também permite continuar por
+identidade e versão, sem exibir o conteúdo; teste com daemon e SQLite reais cobre preservação e conflito.
+Essa navegação não transforma o filtro PEM em classificação geral de segredos, nem autentica o peer.
+A visão por metadados permite mover o item ao fim ou escolher destino por páginas, com confirmação
+explícita pelo ID e sequência; também permite remover por ID e sequência após confirmação que avisa
+que o conteúdo pode estar oculto. O modal divide o ID sanitizado em partes navegáveis com as setas,
+sem alterar o ID enviado. A parte pode ser rolada verticalmente com rodapé fixo; teste sintético em
+24×8 cobre início e fim de ID com caracteres largos. A confirmação é bloqueada quando o terminal
+atual não comporta área interna de 14×4, reservando espaço ao aviso de conteúdo oculto. Teste PTY redimensiona o terminal e confirma a preservação
+da fila após tentativa de remoção bloqueada. Teste `TestBackend` reconstrói 60 caracteres CJK distintos
+após redimensionamentos; a paginação usa grafemas Unicode e teste cobre concatenação de caracteres
+repetidos e combinados em múltiplas páginas, sem reconstruir esses casos visualmente em PTY real.
+O teste PTY de resize apresentou intermitência de redraw; tamanho não comprova inspeção humana.
+O cenário PTY multipágina agora observa um grafema combinado e o marcador final após navegação;
+três repetições focadas passaram, mas não reconstituem a tela inteira nem provam ausência de flake.
+Não permite editá-lo. Testes com daemon e SQLite reais cobrem
+cancelamento, conflito e remoção de conteúdo protegido e de item acima de 1 MiB. Teste de estado da
+TUI com daemon e SQLite reais descarta a resposta após commit de remoção por metadados e verifica
+bloqueio e reconciliação sem retry; não há PTY específico dessa remoção. Testes com daemon e SQLite reais
+cobrem conteúdo recusado, item acima do orçamento, cancelamento, posição intermediária e conflito;
+testes PTY cobrem movimento ao fim e destino intermediário de item acima do orçamento e verificam o
+SQLite isolado; perda de resposta nessa jornada ainda não tem teste PTY específico.
+A tecla `d` permite solicitar remoção do item exibido mediante confirmação e
+sequência esperada; após resposta a página fica desatualizada até reinício. Teste com daemon e SQLite
+reais cobre cancelamento, remoção e conflito; PTY cobre cancelamento. Após remover o último item, a TUI
+consulta a página vazia e valida sua versão mínima antes de liberar a reconciliação; teste com daemon
+real e PTY cobre a jornada e peer sintético cobre resposta antiga. `i` edita o item paginado com
+sequência esperada; conflito ou resultado incerto mantém o rascunho para inspeção e decisão explícita.
+Teste com daemon/SQLite reais cobre conflito, preservação e reenvio explícito; PTY cobre edição bem
+sucedida de um item. A recuperação reinicia no primeiro item e permite navegar manualmente por páginas
+da mesma versão para localizar o ID original; uma nova alteração invalida a inspeção. Testes com daemon,
+SQLite e PTY cobrem item movido e preservação do rascunho. Não há busca automática nem requeue nesse
+modo; resposta perdida não foi testada.
+Na visão paginada, `o` também permite mover o item exibido ao fim, mediante confirmação e sequência
+esperada; a página fica desatualizada até reinspeção. Teste com daemon/SQLite cobre preservação de
+texto/seleção, cancelamento e conflito concorrente; PTY cobre movimento confirmado com dois itens.
+Na visão paginada, `t` permite escolher um destino por páginas na mesma sequência e confirmar movimento
+antes dele, ou escolher o fim na confirmação. Teste daemon/SQLite reais cobre mudanças concorrentes
+durante seleção e antes da confirmação; PTY cobre posição intermediária. A consulta opt-in de identidade
+permite selecionar como destino um item acima do orçamento de 1 MiB JSON sem transmitir texto ou seleção;
+teste com daemon e SQLite verifica item legado sintético e preservação do conteúdo. A leitura ainda
+carrega e verifica snapshot e replay completos; IDs acima do frame são recusados. Resposta perdida e
+conflito em PTY ainda não foram testados. Um teste de estado da TUI usa proxy local para descartar a
+resposta após o daemon confirmar movimento persistido no SQLite: a TUI marca resultado incerto, bloqueia
+nova ação e reinspeciona sem repetir o movimento. Outro teste descarta a resposta de edição já persistida
+e verifica preservação do rascunho e seleção durante reinspeção, sem novo evento. Também foi testada
+remoção do último item já persistida, seguida de resposta perdida e reconciliação da fila vazia sem
+novo evento. Não são testes PTY de perda de resposta.
+A reconciliação paginada também mantém o piso por sessão: ler uma sessão independente, inclusive com
+fila vazia, não conserva indevidamente o bloqueio global anterior nem apaga o piso da sessão pendente.
+Teste com daemon e SQLite reais verifica que uma versão antiga da sessão pendente ainda é recusada;
+troca entre sessões nesse cenário não foi testada em PTY.
+Novos enfileiramentos diretos pelo storage também exigem texto e campos de seleção não vazios e
+dentro dos limites de bytes já usados pelo daemon e pela edição. Testes verificam recusa sem gravação,
+limites exatos e replay de evento legado sintético com texto vazio; não é classificação de segredos.
+Pausa e conclusão de trabalho ativo também comparam o snapshot completo ao replay antes de gravar;
+testes SQLite cobrem divergência no trabalho ativo e na fila. O custo adicional de replay nessas
+transições não foi medido e a comparação não autentica os dados.
+Hibernação e wake aplicam a mesma comparação antes de gravar: regressão SQLite cobre texto, seleção
+e omissão da fila, preservando snapshot e eventos quando há divergência. O custo adicional não foi
+medido e a comparação não autentica o histórico.
+Reconhecimento de caminho e retomada de recovery também comparam snapshot e replay antes da revisão
+ou gravação. Teste SQLite com fila adulterada recusa ambos sem gravar; o custo adicional não foi medido
+e a comparação não autentica a decisão humana nem libera execução.
+O recovery automático de sessões ativas também recusa divergência antes de gravar a sessão afetada;
+teste SQLite cobre alterações no trabalho ativo e na fila. Cada sessão usa transação própria, logo
+um erro posterior não desfaz recuperações já confirmadas. O replay não prova término de consumidores,
+não autentica o histórico e seu custo adicional não foi medido.
+Observações de workspace, com ou sem hash, também comparam snapshot e replay antes de observar o
+arquivo ou gravar evento; teste com SQLite e filesystem sintéticos cobre divergência e arquivo ausente.
+Essa verificação não autentica dados e seu custo adicional ainda não foi medido.
+Revisão e validação read-only de workspace também comparam snapshot e replay em uma transação de
+leitura; teste sintético cobre divergência. A transação termina antes da inspeção dos arquivos: não há
+atomicidade entre filesystem e SQLite, nem garantia de que o snapshot permaneça atual. O replay adicional
+não foi medido e o resultado não autentica o operador ou autoriza retomada.
+A inspeção individual de sessão também compara snapshot e replay em transação de leitura e rejeita
+divergência de fila ou trabalho ativo; testes SQLite cobrem ambos. Listagens geral e de sessões ativas
+também verificam todos os snapshots na mesma transação e falham integralmente ante divergência; elas
+alimentam a fila de atenção. Teste com IPC/daemon/SQLite reais confirma falha fechada com snapshot
+corrompido. Replay de todos os históricos em cada listagem aumenta o custo: medição sintética limitada
+em [relatório](benchmarks/session-list-replay-2026-11-06.md); impacto sob carga não foi medido e o
+histórico não é autenticado.
+No replay, a validação global de IDs históricos é centralizada antes de aplicar cada evento de fila,
+evitando uma busca redundante na fila; testes cobrem reuso após remoção, início e conclusão. Medição
+sintética limitada indica redução modesta de latência; não substitui validação em workload real.
+As duas rotas internas de gravação de eventos recusam overflow da sequência sem panic ou escrita parcial;
+teste sintético exercita i64::MAX em sessão em memória e transação SQLite, sem construir histórico máximo.
+Remoção persistente agora grava `MessageRemoved` no catálogo v15 por transação `IMMEDIATE`, somente
+para ID ainda na fila e sequência do snapshot correspondente; não cancela trabalho ativo nem permite
+reutilizar ID. O IPC v3 oferece `RemoveQueuedMessage` e `EventsAfterWithQueueChanges` opt-in; o feed
+legado falha fechado com `StorageUnavailable` ao cruzar uma remoção, pois não consegue representá-la.
+Clientes antigos precisam reanexar para obter snapshot atualizado ou atualizar para o feed opt-in;
+não é compatibilidade transparente do histórico. `queue-remove <session> <message> --expected-sequence <n>`
+expõe a operação na CLI. O socket local não autentica presença humana ou processos hostis do mesmo
+usuário; remoção não habilita tools, não inicia trabalho e não é aprovação de execução. A migração
+v14→v15 preserva histórico; binários antigos devem recusar v15. A edição persistente é descrita abaixo.
+Em `queue-remove` e `queue-move`, falha de transporte ou resposta incompatível indica resultado
+potencialmente incerto e orienta inspeção da sessão antes de retry; a CLI não repete a mutação
+automaticamente. Testes usam binário real, SQLite e servidor IPC sintético que confirma a mutação
+antes de perder ou substituir a resposta; não cobrem todas as falhas possíveis.
+Erros tipados do daemon nessas duas operações também indicam resultado potencialmente incerto;
+teste sintético retorna `StorageUnavailable` após gravar a mutação em SQLite, sem segundo envio.
+A CLI de edição também sinaliza incerteza para erro tipado e mantém o rascunho; teste IPC sintético
+grava a edição no SQLite antes de retornar erro e confirma ausência de reenvio e preservação do arquivo.
+A TUI também trata erro tipado ao reenfileirar rascunho como incerto: mantém texto e seleção e exige
+inspeção antes de decidir. Teste sintético grava no SQLite antes do erro e verifica ausência de retry;
+não comprova erro do daemon real após commit.
+A edição pela TUI também sinaliza incerteza após erro tipado, preservando o rascunho e exigindo
+inspeção; teste sintético cobre commit SQLite antes do erro e ausência de reenvio.
+Remoção e reordenação na TUI também sinalizam incerteza após erro tipado e permanecem bloqueadas até
+refresh; testes IPC sintéticos com commit SQLite confirmam estado persistido e ausência de reenvio.
+Durante refresh da sessão aberta, a TUI não libera o bloqueio de fila com snapshot de sequência menor
+que a atualmente exibida; a pendência e a sequência mínima são mantidas por sessão durante navegação.
+Teste com daemon/SQLite reais e peer sintético cobre retorno com snapshot antigo e reconciliação. O
+bloqueio é volátil e não prova frescor de sequência igual nem autentica o peer.
+Para edição, remoção e reordenação confirmadas, a sequência retornada deve ser exatamente a esperada
+mais um e eleva o mínimo aceito no refresh; testes IPC sintéticos cobrem sequência inválida e snapshot
+anterior ao evento confirmado. A sequência não é autenticada; respostas sem sequência não têm essa proteção.
+A CLI também valida o incremento exato dessas três confirmações e sinaliza incerteza quando inválido;
+teste com peer IPC sintético verifica ausência de retry e preservação do rascunho de edição.
+O storage também modela reordenação por ID antes de outro ID ou para o fim, com sequência esperada,
+evento `MessageMoved`, replay e catálogo v16. Movimentos sem efeito e IDs fora da fila são recusados;
+mensagens ativas permanecem intactas. A migração v15→v16 foi testada com fixture sintética. Ambos os
+feeds IPC anteriores falham fechado ao cruzar `MessageMoved`, pois não o representam; clientes devem
+reanexar para ler snapshot ou usar o novo feed opt-in `EventsAfterWithQueueMoves`, que inclui remoções
+e movimentos. `queue-move <session> <message> --before <id> --expected-sequence <n>` ou `--end`
+expõe a operação na CLI. A TUI não oferece edição de fila. O replay integral não foi medido sob carga,
+o catálogo não é autenticado e o socket não autentica presença humana contra processos do mesmo UID.
+O storage também permite editar texto e seleção de mensagem ainda enfileirada com sequência esperada;
+preserva ID, origem e posição, valida limites e recusa marcadores PEM conhecidos. O evento
+`MessageEdited` é reproduzido no catálogo v17; a API recebe texto/seleção emprestados para que o
+chamador os preserve quando houver conflito. Os três feeds IPC anteriores falham fechado ao cruzar
+esse evento; `EditQueuedMessage` e `EventsAfterWithQueueEdits` são opt-in, e o último também entrega
+remoções e movimentos. O evento de edição contém texto/seleção sensíveis e não deve ser registrado
+em logs indiscriminadamente. A CLI oferece `queue-edit <session> <message> --expected-sequence <n> --draft-file <path>`:
+o arquivo deve ser regular e privado, não pode ser symlink, é lido de forma limitada e nunca é
+modificado pela CLI. A leitura confere identidade, modo, proprietário, tamanho e timestamps do
+descritor e do caminho antes de solicitar a edição; mudança detectada é recusada. Essa comparação
+não autentica processos nem impede alterações posteriores. JSON contém apenas `text` e `selection`
+e chaves duplicadas são recusadas.
+Em conflito ou mensagem já iniciada, o chamador mantém o arquivo e pode inspecionar a sessão e
+reenviar com `carapanan queue <session> < <path>`; não há `Intervir agora` operacional. Falha de
+transporte pode indicar resultado incerto: inspecionar antes de tentar novamente. Isso não protege o
+arquivo contra alterações de terceiros do mesmo usuário ou perda externa. Testes usam SQLite real e
+migração v16 sintética. A verificação de conteúdo é parcial e não habilita tools nem autentica aprovação.
+A TUI consulta o feed opt-in de edições para apresentar remoções, movimentos e edições sem imprimir
+o texto editado. Caso indisponível na primeira página, tenta o feed legado em nova conexão e sinaliza
+que eventos novos podem não estar disponíveis; mantém o feed escolhido durante a paginação. Um teste
+opt-in com daemon real `9cb6fdd` cobre o fallback. Isso não adiciona controles de edição à TUI.
+A CLI oferece `queue-history <session> --after <sequence>` (cursor inicial padrão 0): retorna JSON
+com uma página de metadados de enfileiramento, início, edição, movimento e remoção, sem texto ou
+seleção. `next_sequence` e `has_more` referem-se ao feed completo, portanto uma página filtrada pode
+estar vazia e ainda ter continuação. Em movimento sem `before_message_id`, o destino é o fim. O
+histórico não inclui todos os tipos de evento e não substitui auditoria; IDs e horários ainda são dados
+da sessão. Daemon sem o feed novo retorna erro sem JSON, não fallback incompleto. `show` não mudou.
+Inclui também `message_outcome` para eventos de conclusão representados pelo IPC e `session_paused`
+para pausas. O feed atual não informa ID nem motivo nas pausas: não associá-las automaticamente a
+uma mensagem nem presumir sucesso. `pause-reason` consulta somente o motivo atual, não histórico.
+O novo feed IPC opt-in `EventsAfterWithPauseOutcomes` representa `PausedForOutcome` com motivo e ID
+da mensagem ativa naquele evento. O storage valida e reproduz o prefixo histórico na mesma transação
+da leitura da página; não usa o snapshot atual para inferir o ID. Pausa comum permanece sem motivo
+inventado e os feeds anteriores conservam seu wire. Testes cobrem paginação, corrupção anterior ao
+cursor, recovery/resume e daemon antigo sem suporte. Repetir replay por página tem custo crescente
+com o histórico e não foi medido sob carga; eventos não são autenticados. O feed também carrega os
+dados completos dos eventos de fila e não deve ser logado indiscriminadamente. `queue-history` usa o
+feed anterior por padrão; com `--pause-outcomes`, usa o novo feed e expõe `message_paused_for_outcome`
+com ID e motivo históricos. A opção não faz fallback silencioso quando o daemon não oferece suporte.
+Pausas comuns continuam como `session_paused` sem associação inventada. A TUI prioriza o novo feed e
+exibe ID e motivo históricos sem texto da mensagem; se indisponível na primeira página, tenta o feed
+de edição e depois o legado, sinalizando a redução de informação. Após selecionar o feed, não troca
+automaticamente durante a paginação. O fallback intermediário foi testado com função simulada e o
+legado com daemon antigo real; indisponibilidade pode decorrer de erro, não apenas de versão antiga.
+No histórico da TUI, eventos de enfileiramento exibem o ID sem texto ou seleção; anteriormente o
+`Debug` de `QueuedMessage` já ocultava seus campos. Isso limita apenas essa apresentação: detalhes
+da sessão e payloads IPC ainda contêm mensagens e não constituem classificação geral de segredos.
+A lista de histórico em memória também conserva somente o ID para eventos enfileirados, nos feeds
+legado e completo. Payloads IPC são temporariamente decodificados e snapshots continuam contendo
+texto/seleção; a mudança não apaga memória liberada de forma segura nem protege outros pontos de saída.
+A TUI também oferece remoção de mensagem enfileirada pela tecla `d`, com seletor e confirmação
+explícita, usando a sequência do snapshot. Em conflito ou resultado incerto, exige atualização
+antes de nova remoção; não faz retry automático nem cancela mensagem ativa. A confirmação local não
+autentica presença humana contra outro processo do mesmo usuário.
+A tecla `o` permite selecionar uma mensagem e seu destino na fila, com confirmação e CAS. Após conflito
+ou resultado incerto, operações de remoção e movimento exigem refresh, sem retry automático; essa
+confirmação também não autentica presença humana nem inicia trabalho.
+A tecla `i` permite editar uma mensagem enfileirada; `Ctrl+S` abre a edição dos campos de seleção.
+Ao compor nova mensagem, sair com `Esc` ou cancelar a revisão com `n` pede confirmação de descarte;
+recusar mantém o texto, a seleção e o campo parcial na etapa anterior. O rascunho é volátil.
+Ao enfileirar pela TUI, resposta perdida, incompatível ou rejeição mantém o rascunho e exige atualização
+e inspeção do snapshot antes de oferecer confirmação de novo envio, com aviso de possível duplicação.
+Esse fluxo não comprova idempotência e o rascunho permanece volátil.
+Se a atualização não for possível, `Esc` oferece descarte explícito do rascunho; cancelar essa
+confirmação mantém o rascunho e não reenvia. O aviso lembra que o primeiro envio pode ter sido gravado.
+Teste PTY no Linux usa daemon e SQLite reais com proxy IPC que perde a primeira resposta após o commit;
+verifica bloqueio antes da inspeção, confirmação de reenvio, texto e seleção persistidos e restauração
+do terminal. Não substitui validação macOS ou o gate integral.
+Durante essa edição, `Ctrl+X` cancela apenas as alterações da seleção feitas desde a abertura da
+etapa, preserva o texto do rascunho e volta ao editor; o cancelamento não grava no daemon.
+Em conflito, rejeição ou resposta incerta, o rascunho permanece em memória e exige refresh e inspeção
+do snapshot antes de reeditar ou confirmar reenfileiramento; reenfileirar pode duplicar trabalho.
+Descarte exige confirmação. A seleção é apresentada como metadado na revisão, não como autorização;
+o rascunho não sobrevive necessariamente à saída ou crash. Isso não habilita tools nem autentica
+presença humana.
+O popup prioriza as instruções e erros antes do texto do rascunho, para evitar que texto longo esconda
+o aviso de duplicação; teste de renderização cobre 80×24, não todos os tamanhos de terminal.
+A prévia do rascunho pode ser percorrida com `PgUp`/`PgDn`, sem modificar seu conteúdo, enquanto as
+instruções permanecem fixas. Setas esquerda/direita, Home/End, Backspace e Delete permitem editar em
+outra posição; o cursor percorre escalares Unicode, não grafemas. A prévia acompanha o cursor ao
+editar; `PgUp`/`PgDn` permitem inspeção manual, e uma nova edição ou movimento retoma o acompanhamento.
+Usa a feature instável `unstable-rendered-line-info` do Ratatui fixado, sem crate adicional. O rascunho
+segue volátil e terminais sem área de prévia não podem mostrar o cursor.
+Na revisão de rascunho, a rolagem da prévia é limitada à última página renderizada; um teste de
+terminal simulado cobre avanço excessivo sem ocultar a última linha ou o aviso de duplicação.
+Ao tentar revisar um texto vazio ou só com espaços, a TUI apresenta o erro e mantém o rascunho e a
+seleção; o aviso específico desaparece quando o texto volta a conter caracteres não brancos.
+Teste PTY com daemon real cobre o aviso, correção, descarte e preservação da fila original no Linux.
+Um teste PTY com daemon real verifica a última linha após avanço excessivo e redimensionamento,
+descarte explícito, persistência inalterada e restauração do terminal; não valida o gate completo.
+O rodapé de comandos usa até duas linhas; teste 80×24 verifica a visibilidade dos atalhos de edição
+e resume, sem garantir que todos os atalhos caibam em terminais menores.
+Representações `Debug` dos estados de diálogo e rascunhos da TUI ocultam campos, inclusive texto e
+seleção; isso não protege snapshots, payloads IPC, tela, outros logs ou memória, nem classifica segredos.
+Um teste com subprocessos sintéticos verifica que um prefixo incompleto de marcador PEM conhecido no
+fim de stdout ou stderr impede a produção do relatório capturado com ambos os fluxos. A verificação é
+limitada aos marcadores conhecidos e não comprova que outros conteúdos estejam seguros para saída.
+O receptor do relatório do guardian também recusa tails com esses marcadores ou prefixos incompletos
+relevantes, além das verificações de tamanho e contagem. É uma segunda checagem após o transporte
+privado, não autenticação do guardian, limpeza segura de memória ou classificação geral de conteúdo.
+O `Debug` de `AccountSummary` oculta identificadores e e-mail por privacidade; esses campos continuam
+acessíveis a chamadores e podem ser exibidos explicitamente na CLI. Isso não substitui controles de
+acesso, classificação de conteúdo ou proteção de outras saídas.
+Nos comandos JSON da CLI, controles bidirecionais Unicode são emitidos como escapes JSON, mantendo os
+valores decodificados e evitando esses controles brutos no terminal. Testes de integração cobrem
+`show` e os dois feeds de `queue-history`; os demais usam o mesmo serializador. A saída ainda contém
+o conteúdo solicitado: isso não redige segredos nem impede toda forma de spoofing visual.
+O `show` textual lista o ID ativo e IDs enfileirados na ordem do snapshot, sem texto ou seleção das
+mensagens. Controles são escapados para exibição; IDs com escapes são representações visuais e podem
+não ser copiáveis literalmente como argumentos. `show --json` mantém os valores decodificados, mas
+também inclui o conteúdo das mensagens e deve ser tratado como sensível.
+O `show` textual apresenta separadamente a necessidade de revalidação da recuperação e a incerteza
+de trabalho ativo; essa inspeção não retoma trabalho nem substitui a revisão de recuperação.
+A criação de sessão pela CLI trata falha de transporte, resposta incompatível, ID vazio e erro do
+daemon como resultado potencialmente incerto e orienta inspecionar sessões antes de repetir; não faz
+retry automático nem imprime o caminho do workspace no erro. Isso não garante idempotência nem cobre
+a criação pela TUI nessa verificação.
+A TUI preserva o caminho de entrada ao receber resultado incerto, exige atualização e visualização
+da lista de sessões e alerta para duplicação antes de oferecer retry; a lista não prova qual workspace
+pertence à nova sessão. Testes cobrem IPC sintético/SQLite e PTY com daemon real e resposta perdida
+após commit; não comprovam idempotência nem substituem validação macOS ou gate integral.
+Em `show --events-after`, eventos de enfileiramento também apresentam apenas o ID escapado, permitindo
+correlação sem imprimir texto ou seleção; teste de integração cobre daemon e SQLite reais.
+`queue-history --text` apresenta uma página de metadados com IDs escapados, cursor e indicação de
+mais páginas; aceita também `--pause-outcomes`. JSON continua sendo o padrão. A consulta não inicia
+trabalho e não exibe o texto ou a seleção das mensagens; IDs podem ser dados sensíveis.
+Cada evento textual inclui sequência e instante registrado em milissegundos Unix; isso não autentica
+o relógio nem altera o histórico persistido.
+Na saída textual, `destination=end` identifica um movimento para o fim; o JSON continua omitindo
+`before_message_id` nesse caso, como no contrato existente.
+`queue-history --message-id ID` filtra o ID principal dos eventos **de cada página**, inclusive em
+`--text` e `--pause-outcomes`; não seleciona movimentos apenas por citar o ID como destino nem pausas
+sem ID. Cursor e indicação de mais páginas referem-se à página original: uma página vazia não prova
+que não haja correspondências adiante. A opção é somente leitura e não altera o histórico.
+Teste PTY local percorre `Ctrl+S` para alterar perfil enfileirado, confirma a operação e verifica
+texto, fila e restauração do terminal contra daemon real. Não autentica presença humana nem valida
+automaticamente a execução de tools; o macOS para alterações locais ainda depende de validação.
+Antes de enviar uma requisição ao provider, a recusa dos cinco marcadores PEM conhecidos considera
+também a concatenação dos conteúdos das mensagens na ordem fornecida, sem inserir separadores.
+Isso pode recusar coincidências benignas entre mensagens; não cobre outras codificações, outros
+segredos ou todas as formas de reconstrução de conteúdo. Teste local verifica recusa antes da conexão.
+O adapter também recusa um prefixo incompleto relevante de marcador conhecido no fim dessa sequência,
+antes de conectar; prefixos benignos ou parciais mais curtos continuam sujeitos aos demais limites.
+Como a serialização separa mensagens de sistema das demais, o filtro também verifica cada grupo na
+sua ordem interna, além da ordem original. A concatenação conservadora ignora separadores e pode
+recusar coincidências benignas; não prova proteção contra outros segredos ou transformações.
+Nessas situações, o motivo de pausa também é marcado como desatualizado até refresh; resultado
+confirmado sem mudança de ordem preserva a indicação anterior.
+Teste local simula commit SQLite seguido da perda de resposta IPC e verifica bloqueio de nova tentativa
+e recuperação por refresh; não é uma prova de todas as falhas possíveis de transporte.
+Um teste separado cobre a mesma perda após reordenação, incluindo bloqueio de remoção e movimento e
+recuperação da ordem persistida. O servidor de falha é simulado; o cliente IPC, SQLite e refresh usam
+componentes reais.
+Ao enfileirar, o storage também compara a fila completa do snapshot com o replay na mesma transação;
+divergência é recusada sem gravar mensagem ou substituir o snapshot. Testes SQLite verificam
+omissão, alterações e enfileiramentos concorrentes. O replay integral ocorre a cada enfileiramento:
+seu custo cresce com o histórico e pode afetar latência; um [probe local exploratório](benchmarks/queue-replay-2026-11-05.md)
+mede envios em tmpfs, mas não carga concorrente nem capacidade. Não autentica eventos e não
+implementa edição, remoção ou reordenação persistente da fila.
+O `show` textual também consulta o motivo com a mesma verificação de sequência, sem alterar
+`show --json` ou a sessão; erro de consulta é apresentado como indisponível, não ausência de motivo.
+O comando read-only `pause-reason <session-id>` retorna o objeto JSON IPC com `event_sequence` e,
+quando registrado, `reason`; ausência de suporte ou sessão inexistente resulta em erro, não JSON
+enganoso. A sequência identifica o estado consultado, não garante que permaneça atual depois.
+Opcionalmente, `--expected-sequence <n>` exige correspondência com a sequência do snapshot do
+consumidor e falha sem JSON se divergir. A comparação é somente de leitura, não reserva a sessão
+nem impede alterações após a resposta; testes exercitam CLI e daemon em processos reais.
+No Linux, o teste opt-in contra daemon real `9cb6fdd` verifica erro sem saída para `pause-reason`
+e confirma que o daemon ainda atende consultas legadas após a recusa; não cobre outras versões ou macOS.
+A consulta opt-in `ListAttentionExtended` inclui falha, validação incompleta e aprovação pendente;
+`ListAttention` permanece restrita a recovery para clientes v3 antigos. A TUI usa a consulta ampliada
+e sinaliza explicitamente fallback para recovery; a CLI oferece `attention --extended` sem mudar o
+comando padrão. Falha da consulta ampliada na CLI retorna erro. Não autentica aprovação, retoma sessão
+ou executa trabalho; a verificação com daemon antigo real abaixo cobre apenas essa consulta de atenção.
+A TUI distingue atenção indisponível, atual, restrita a recovery e desatualizada após falha de refresh;
+preserva dados antigos com aviso, sem alegar que nada requer atenção. Um refresh bem-sucedido recupera
+o estado. Isso não garante atualização contínua entre consultas nem autoriza ações.
+Ao atualizar detalhes, a TUI consulta novamente o motivo de pausa e compara a sequência ao snapshot;
+divergência ou falha da consulta sinaliza estado desatualizado ou indisponível. Falha do refresh de
+detalhes também invalida a apresentação anterior do motivo, sem alterar a sessão.
+Ao atualizar a lista de sessões, a TUI preserva a seleção pelo ID se a sessão ainda estiver presente,
+mesmo quando a ordenação muda. Se a sessão desaparecer, fica sem seleção e exige escolha por seta,
+sem abrir outra sessão por posição; teste simula a ausência da sessão na lista. Isso não autentica
+a seleção nem autoriza operações.
+Um teste de peer Unix sintético v3 recusa a consulta ampliada e verifica fallback visível da TUI,
+bem como erro sem saída parcial de `attention --extended`. Um teste opt-in Linux também passou com
+daemon real da revisão `9cb6fdd`, compilado offline e executado com HOME/banco sintéticos. Um segundo
+teste confirma que esse daemon recusa catálogo v14, sem socket ou alteração da sessão. Invocar
+`cargo test -p carapanan-cli actual_legacy_daemon -- --ignored` com `CARAPANA_LEGACY_DAEMON_BIN`
+apontando para o binário antigo. Os testes não validam macOS ou outras revisões antigas.
+Ao ler snapshot, motivo presente exige estado pausado, mensagem ativa e outcome diferente de
+sucesso; caso contrário usa replay dos eventos. Teste corrompe snapshots sintéticos em SQLite e
+verifica preservação da fila. A leitura também compara a última transição de lifecycle com o motivo
+do snapshot, ignorando eventos posteriores de enfileiramento/observação, e usa replay se divergir.
+Isso detecta motivo removido ou trocado para uma pausa registrada, mas não autentica o catálogo nem
+detecta adulteração coordenada de snapshot e eventos. Replay na leitura não reescreve o snapshot;
+a consulta adicional por leitura não foi submetida a benchmark de carga.
+Para pausas por resultado, a mensagem ativa inteira também é comparada aos eventos anteriores de
+início e enfileiramento; inconsistência de ID, texto ou seleção força replay. Isso acrescenta
+consultas SQLite às leituras dessas pausas, sem benchmark de carga, e não autentica eventos.
+
+Primitive isolada `carapana-core::doom_loop` modela as duas barreiras de PD-11 em memória,
+com limiar configurável não zero. Exige diagnóstico explícito entre fases, progresso informado
+pelo chamador para reiniciar e não permite reiniciar uma pausa por simples declaração de progresso.
+É apenas bookkeeping: não verifica equivalência ou evidência, não persiste estado, não apresenta
+padrões, não controla fila e não está conectada ao runtime. Antes da integração, o chamador deve
+validar evidências, distinguir retries do provider e recuperar estado de forma segura; destruir ou
+recriar a primitive não pode ser usado como mecanismo de retomada. Não habilita tools ou autonomia.
 
 ---
 

@@ -61,7 +61,7 @@ struct IgnoreMatchers {
     git: Option<Gitignore>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceFile {
     pub relative_path: PathBuf,
 }
@@ -107,17 +107,47 @@ impl fmt::Display for WorkspaceTraversalError {
 
 impl Error for WorkspaceTraversalError {}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceSearchRequest {
     pub query: String,
     pub case_sensitive: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceSearchMatch {
     pub relative_path: PathBuf,
     pub line_number: usize,
     pub snippet: String,
+}
+
+impl fmt::Debug for WorkspaceFile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceFile")
+            .field("relative_path", &"[redacted]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for WorkspaceSearchRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceSearchRequest")
+            .field("query", &"[redacted]")
+            .field("case_sensitive", &self.case_sensitive)
+            .finish()
+    }
+}
+
+impl fmt::Debug for WorkspaceSearchMatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WorkspaceSearchMatch")
+            .field("relative_path", &"[redacted]")
+            .field("line_number", &self.line_number)
+            .field("snippet", &"[redacted]")
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +345,11 @@ pub fn search_workspace(
                 return Err(map_workspace_error(error).into());
             }
             Err(WorkspaceFileReadError::FileTooLarge(_)) => {
+                paths_skipped = paths_skipped.saturating_add(1);
+                truncated = true;
+                continue;
+            }
+            Err(WorkspaceFileReadError::SensitiveContent) => {
                 paths_skipped = paths_skipped.saturating_add(1);
                 truncated = true;
                 continue;
@@ -717,6 +752,46 @@ mod tests {
         time::SystemTime,
     };
 
+    #[test]
+    fn debug_redacts_workspace_search_paths_queries_snippets_and_diff() {
+        let marker = "synthetic-private-marker";
+        let file = super::WorkspaceFile {
+            relative_path: marker.into(),
+        };
+        let listing = super::WorkspaceFileListing {
+            files: vec![file],
+            sensitive_entries_skipped: 0,
+            truncated: false,
+        };
+        let request = WorkspaceSearchRequest {
+            query: marker.into(),
+            case_sensitive: true,
+        };
+        let result = super::WorkspaceSearchResult {
+            matches: vec![super::WorkspaceSearchMatch {
+                relative_path: marker.into(),
+                line_number: 3,
+                snippet: marker.into(),
+            }],
+            files_scanned: 1,
+            paths_skipped: 0,
+            bytes_scanned: 10,
+            truncated: false,
+        };
+        let diff = super::create_text_diff_preview("old", marker).unwrap();
+        for output in [
+            format!("{listing:#?}"),
+            format!("{request:?}"),
+            format!("{result:#?}"),
+            format!("{diff:?}"),
+        ] {
+            assert!(!output.contains(marker));
+            assert!(output.contains("[redacted]"));
+        }
+        assert_eq!(result.matches[0].snippet, marker);
+        assert!(diff.unified_diff.contains(marker));
+    }
+
     struct TestDirectory(PathBuf);
 
     impl TestDirectory {
@@ -742,6 +817,59 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_marks_content_rejected_files_as_incomplete_without_leaking_them() {
+        let directory = TestDirectory::new();
+        let root = directory.0.join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("public.txt"), b"needle: public\n").unwrap();
+        fs::write(
+            root.join("input.txt"),
+            b"needle: -----BEGIN PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let workspace = WorkspaceMetadata::capture(&root).unwrap();
+        let result = search_workspace(
+            &workspace,
+            &WorkspaceSearchRequest {
+                query: "needle".into(),
+                case_sensitive: true,
+            },
+        )
+        .unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.paths_skipped, 1);
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].snippet, "needle: public");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_and_workspace_reads_hide_private_key_markers_in_path_components() {
+        let directory = TestDirectory::new();
+        let root = directory.0.join("workspace");
+        fs::create_dir(&root).unwrap();
+        let filename = "file-----BEGIN PRIVATE KEY-----";
+        let folder = "folder-----BEGIN RSA PRIVATE KEY-----";
+        fs::write(root.join(filename), b"synthetic").unwrap();
+        fs::create_dir(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join("nested.txt"), b"synthetic").unwrap();
+        fs::write(root.join("public.txt"), b"synthetic").unwrap();
+        let workspace = WorkspaceMetadata::capture(&root).unwrap();
+        let listing = list_workspace_files(&workspace).unwrap();
+        assert_eq!(listing.files.len(), 1);
+        assert_eq!(listing.files[0].relative_path, PathBuf::from("public.txt"));
+        assert_eq!(listing.sensitive_entries_skipped, 2);
+        assert!(workspace.read_file(filename).is_err());
+        assert!(
+            workspace
+                .read_file_snapshot(PathBuf::from(folder).join("nested.txt"))
+                .is_err()
+        );
+        assert_eq!(fs::read(root.join(filename)).unwrap(), b"synthetic");
     }
 
     #[cfg(unix)]

@@ -4,6 +4,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     future::Future,
     pin::Pin,
     sync::{
@@ -24,7 +25,7 @@ pub enum ProviderMessageRole {
     Assistant,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderMessage {
     pub role: ProviderMessageRole,
     pub content: String,
@@ -32,13 +33,13 @@ pub struct ProviderMessage {
 
 /// Content-bearing input. Callers must enforce the sharing confirmation required by PD-10
 /// before passing this request to a remote provider.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderRequest {
     pub selection: ResolvedModelSelection,
     pub messages: Vec<ProviderMessage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ProviderEvent {
     TextDelta(String),
     /// Untrusted model output only; receiving this event never authorizes tool execution.
@@ -57,13 +58,59 @@ pub enum ProviderResponseShape {
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderRemoteError {
     pub status: Option<u16>,
     pub code: Option<String>,
     pub parameter: Option<String>,
     pub request_id: Option<String>,
     pub response_shape: Option<ProviderResponseShape>,
+}
+
+impl fmt::Debug for ProviderMessage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderMessage")
+            .field("role", &self.role)
+            .field("content", &"[redacted]")
+            .finish()
+    }
+}
+
+impl fmt::Debug for ProviderRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderRequest")
+            .field("selection", &"[redacted]")
+            .field("messages", &self.messages)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ProviderEvent {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TextDelta(_) => formatter
+                .debug_tuple("TextDelta")
+                .field(&"[redacted]")
+                .finish(),
+            Self::ToolCallRequested { .. } => formatter
+                .debug_struct("ToolCallRequested")
+                .field("payload", &"[redacted]")
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for ProviderRemoteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderRemoteError")
+            .field("status", &self.status)
+            .field("details", &"[redacted]")
+            .field("response_shape", &self.response_shape)
+            .finish()
+    }
 }
 
 impl ProviderRemoteError {
@@ -80,6 +127,7 @@ impl ProviderRemoteError {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProviderError {
+    SensitiveInput,
     AuthenticationRequired(ProviderRemoteError),
     ModelUnavailable(ProviderRemoteError),
     RateLimited {
@@ -211,25 +259,25 @@ pub struct ModelCapabilities {
     pub tool_calling: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VariantDescriptor {
     pub id: String,
     pub capabilities: ModelCapabilities,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ModelDescriptor {
     pub id: String,
     pub variants: Vec<VariantDescriptor>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderDescriptor {
     pub id: String,
     pub models: Vec<ModelDescriptor>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedModelSelection {
     pub provider: String,
     pub model: String,
@@ -256,10 +304,28 @@ pub enum SelectionResolutionError {
     VariantUnsupported,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProviderCatalog {
     providers: BTreeMap<String, ProviderDescriptor>,
 }
+
+macro_rules! redacted_provider_debug {
+    ($($type:ty),+ $(,)?) => {$ (
+        impl fmt::Debug for $type {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(concat!(stringify!($type), " { fields: [redacted] }"))
+            }
+        }
+    )+};
+}
+
+redacted_provider_debug!(
+    VariantDescriptor,
+    ModelDescriptor,
+    ProviderDescriptor,
+    ResolvedModelSelection,
+    ProviderCatalog
+);
 
 impl ProviderCatalog {
     /// Build a catalog from already obtained, trusted metadata.
@@ -376,6 +442,89 @@ mod tests {
         ProviderMessage, ProviderMessageRole, ProviderRemoteError, ProviderRequest, ProviderStream,
         SelectionResolutionError, VariantDescriptor,
     };
+
+    #[test]
+    fn catalog_debug_redacts_identifiers_and_map_keys() {
+        let marker = "synthetic-private-marker";
+        let variant = VariantDescriptor {
+            id: marker.into(),
+            capabilities: ModelCapabilities::default(),
+        };
+        let model = ModelDescriptor {
+            id: marker.into(),
+            variants: vec![variant.clone()],
+        };
+        let provider = ProviderDescriptor {
+            id: marker.into(),
+            models: vec![model.clone()],
+        };
+        let catalog = ProviderCatalog::new([provider.clone()]).unwrap();
+        let selection = super::ResolvedModelSelection {
+            provider: marker.into(),
+            model: marker.into(),
+            variant: marker.into(),
+            capabilities: ModelCapabilities::default(),
+        };
+        for output in [
+            format!("{variant:?}"),
+            format!("{model:?}"),
+            format!("{provider:?}"),
+            format!("{catalog:?}"),
+            format!("{selection:?}"),
+        ] {
+            assert!(!output.contains(marker));
+        }
+        assert_eq!(selection.provider, marker);
+        assert_eq!(provider.models[0].id, marker);
+    }
+
+    #[test]
+    fn provider_debug_redacts_content_and_untrusted_remote_fields() {
+        let marker = "synthetic-private-marker";
+        let message = ProviderMessage {
+            role: ProviderMessageRole::User,
+            content: marker.into(),
+        };
+        let request = ProviderRequest {
+            selection: super::ResolvedModelSelection {
+                provider: marker.into(),
+                model: marker.into(),
+                variant: marker.into(),
+                capabilities: ModelCapabilities {
+                    streaming: true,
+                    cancellation: true,
+                    tool_calling: false,
+                },
+            },
+            messages: vec![message.clone()],
+        };
+        let event = ProviderEvent::ToolCallRequested {
+            id: marker.into(),
+            name: marker.into(),
+            arguments_json: marker.into(),
+        };
+        let error = ProviderError::RemoteRejected(ProviderRemoteError {
+            status: Some(400),
+            code: Some(marker.into()),
+            parameter: Some(marker.into()),
+            request_id: Some(marker.into()),
+            response_shape: None,
+        });
+        for debug in [
+            format!("{message:?}"),
+            format!("{request:#?}"),
+            format!("{event:?}"),
+            format!("{:?}", ProviderEvent::TextDelta(marker.into())),
+            format!("{error:?}"),
+        ] {
+            assert!(!debug.contains(marker));
+            assert!(debug.contains("[redacted]"));
+        }
+        assert_eq!(message.content, marker);
+        assert!(
+            matches!(event, ProviderEvent::ToolCallRequested { arguments_json, .. } if arguments_json == marker)
+        );
+    }
 
     fn selection(provider: &str, model: &str, variant: &str) -> Selection {
         Selection {

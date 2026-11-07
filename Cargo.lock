@@ -244,27 +244,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
-name = "carapanan-cli"
-version = "0.0.0"
-dependencies = [
- "carapana-core",
- "carapana-daemon",
- "carapana-openai",
- "carapana-protocol",
- "carapana-sandbox",
- "carapana-storage",
- "clap",
- "crossterm",
- "futures-util",
- "nix 0.29.0",
- "ratatui",
- "serde_json",
- "sha2",
- "signal-hook",
- "tokio",
-]
-
-[[package]]
 name = "carapana-core"
 version = "0.0.0"
 dependencies = [
@@ -282,6 +261,7 @@ dependencies = [
  "carapana-sandbox",
  "carapana-storage",
  "nix 0.29.0",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -369,6 +349,30 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "unicode-width",
+]
+
+[[package]]
+name = "carapanan-cli"
+version = "0.0.0"
+dependencies = [
+ "carapana-core",
+ "carapana-daemon",
+ "carapana-openai",
+ "carapana-protocol",
+ "carapana-sandbox",
+ "carapana-storage",
+ "clap",
+ "crossterm",
+ "futures-util",
+ "libc",
+ "nix 0.29.0",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1772,6 +1776,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

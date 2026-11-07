@@ -6,6 +6,23 @@ Este documento distingue primitives verificadas de garantias de um executor aind
 Ler junto de [PD-23–33](product-decisions.md) e do [plano](development-plan.md#158-delivery-4--core-coding-tools).
 Não constitui aprovação para executar comandos, compartilhar contexto, fazer deploy ou desabilitar sandbox.
 
+`Selection` e `Profile` redigem todos os campos na representação `Debug` para reduzir exposição acidental em
+diagnósticos. Sua serialização permanece inalterada e pode conter dados sensíveis; essa defesa não
+classifica segredos nem autoriza divulgação ou envio a providers.
+
+A denylist de cabeçalhos PEM inclui o formato tradicional DSA; storage e captura de processos usam
+o mesmo matcher incremental, com estado separado para cada fluxo. Testes cobrem artifact fragmentado, captura fragmentada e
+relatórios de stdout/stderr. A regra é parcial: não detectar um marcador não significa que o
+conteúdo é seguro. Ela não remove conteúdo legado e pode recusar sua exposição.
+
+A listagem textual de contas escapa controles de terminal e bidi do identificador de cliente;
+isso evita interpretar esses caracteres no terminal. A listagem textual/JSON recusa marcadores PEM
+conhecidos em campos exibidos antes de escrever, e o resumo de login oculta esses campos; essas regras
+não classificam nem redigem credenciais ou outros segredos em geral.
+
+A política parcial de nomes do workspace também recusa `id_dsa` e `id_ecdsa`, inclusive fora de
+`.ssh`; ela não determina se outros arquivos contêm credenciais e não altera arquivos existentes.
+
 ## Atores, ativos e fronteiras
 
 - **Operador local:** escolhe workspace, tarefa e ações; aprova escopo exato. Texto de chat não equivale
@@ -79,6 +96,8 @@ a campanha de power-loss, auditoria independente ou prova contra atacantes com a
 - Mudança da proposta após aprovação; erro/indisponibilidade do backend; downgrade silencioso.
 - Resultado de escrita/commit incerto sem inspeção; falta de capacidade sem alternativa segura.
 - Necessidade de ampliar mounts/rede/credenciais ou escapar do diretório aprovado sem novo consentimento.
+- Verificação de peer IPC com mesmo UID não autentica uma decisão humana e não distingue processos
+  do mesmo usuário; não autoriza encaminhar ou executar aprovações por si só.
 
 ## Próximas fatias de implementação
 

@@ -710,6 +710,66 @@ mod tests {
     }
 
     #[test]
+    fn should_reject_private_key_content_before_staging_and_release_partial_reservation() {
+        use carapana_storage::ArtifactPolicy;
+        use std::time::Duration;
+
+        let workspace = Workspace::new();
+        let marker = b"-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic fixture";
+        fs::write(workspace.root.join("src/input.txt"), marker).unwrap();
+        let database = workspace.root.join("data/sessions.sqlite3");
+        let quota = ArtifactPolicy::new(
+            1024,
+            1024,
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        let mut store = ArtifactStore::open_with_policy(&database, quota).unwrap();
+        let selected = [PathBuf::from("src/main.rs"), PathBuf::from("src/input.txt")];
+
+        assert!(matches!(
+            ReservedSelectedSnapshotBundle::prepare(
+                &mut store,
+                &workspace.metadata,
+                &selected,
+                policy(),
+                1_000,
+            ),
+            Err(SnapshotPreparationError::SourceRejected)
+        ));
+        assert_eq!(store.usage().unwrap().reserved_bytes, 0);
+        assert_eq!(
+            fs::read(workspace.root.join("src/input.txt")).unwrap(),
+            marker
+        );
+        assert_eq!(
+            fs::read(workspace.root.join("src/main.rs")).unwrap(),
+            b"synthetic source\n"
+        );
+    }
+
+    #[test]
+    fn should_reject_staged_file_replaced_with_private_key_content() {
+        let workspace = Workspace::new();
+        let bundle = SelectedSnapshotBundle::prepare(
+            &workspace.metadata,
+            &[PathBuf::from("src/main.rs")],
+            policy(),
+        )
+        .unwrap();
+        fs::write(
+            bundle.staging_root().join("src/main.rs"),
+            b"-----BEGIN PRIVATE KEY-----\nsynthetic fixture",
+        )
+        .unwrap();
+        assert_eq!(
+            bundle.verify(),
+            Err(SnapshotPreparationError::StagingChanged)
+        );
+    }
+
+    #[test]
     fn should_keep_selected_snapshots_charged_to_global_quota_until_release() {
         use carapana_storage::{ArtifactKind, ArtifactPolicy, ArtifactStoreError};
         use std::{io::Cursor, time::Duration};

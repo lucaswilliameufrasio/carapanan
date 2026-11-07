@@ -183,6 +183,8 @@ impl HostCapturedReport {
             || stderr.len() as u64 != stderr_bytes.min(settings.stderr_tail_bytes as u64)
             || (end == CapturedProcessEnd::CaptureLimit && total != settings.max_capture_bytes)
             || (end != CapturedProcessEnd::Exited && exit_code.is_some())
+            || crate::process_output::contains_known_or_incomplete_private_key_marker(&stdout)
+            || crate::process_output::contains_known_or_incomplete_private_key_marker(&stderr)
         {
             return Err(ProcessError::HostProtocol);
         }
@@ -271,12 +273,7 @@ impl ProcessSupervisor {
         if spec.shutdown_policy != ProcessShutdownPolicy::Terminate {
             return Err(ProcessError::InvalidProcessSpec);
         }
-        if session_id.trim().is_empty()
-            || session_id.len() > 256
-            || session_id.chars().any(char::is_control)
-        {
-            return Err(ProcessError::InvalidSessionId);
-        }
+        validate_process_session_id(session_id)?;
         if self.shutdown_started {
             return Err(ProcessError::HostUnavailable);
         }
@@ -592,6 +589,11 @@ fn collect(
         },
     };
     let capture = pipes.capture();
+    if capture.contains_private_key_marker() {
+        // Do not export either stream over the guardian pipe. The surrounding guardian still
+        // performs its usual process termination and reap; a marker is not proof of cleanup.
+        return Err(ProcessError::HostProtocol);
+    }
     let tail = |stream| {
         let (first, second) = capture.tail_slices(stream);
         let mut bytes = Vec::with_capacity(first.len() + second.len());
@@ -612,6 +614,54 @@ fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_not_export_captured_tails_when_child_emits_private_key_marker() {
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("printf '%s' '-----BEGIN PRIVATE KEY----- synthetic fixture'; printf '%s' 'other stream' >&2")
+            .env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        let policy = OutputCapturePolicy::new(2, 2, 1024).unwrap();
+        let result = collect(
+            &mut child,
+            policy,
+            Instant::now() + Duration::from_secs(5),
+            &mut || false,
+        );
+        assert!(matches!(result, Err(ProcessError::HostProtocol)));
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn should_not_export_either_stream_when_child_ends_with_incomplete_key_marker() {
+        use std::process::Stdio;
+
+        for script in [
+            "printf '%s' '-----BEGIN RSA PRIVATE'; printf '%s' 'other stream' >&2",
+            "printf '%s' 'other stream'; printf '%s' '-----BEGIN OPENSSH PRIVATE' >&2",
+        ] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let policy = OutputCapturePolicy::new(64, 64, 1024).unwrap();
+            let result = collect(
+                &mut child,
+                policy,
+                Instant::now() + Duration::from_secs(5),
+                &mut || false,
+            );
+            assert!(matches!(result, Err(ProcessError::HostProtocol)));
+            assert!(child.wait().unwrap().success());
+        }
+    }
 
     #[test]
     fn should_validate_capture_and_private_transport_budgets() {
@@ -640,6 +690,42 @@ mod tests {
         write_frame(&mut encoded, &report).unwrap();
         assert!(encoded.len() <= MAX_FRAME_BYTES + 4);
         assert!(report.validate(settings).is_ok());
+    }
+
+    #[test]
+    fn received_report_rejects_key_markers_in_either_tail() {
+        let settings = ProcessCaptureSettings::new(128, 128, 256, Duration::from_secs(1)).unwrap();
+        for marker in [
+            b"-----BEGIN PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN ENCRYPTED PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN RSA PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN DSA PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN EC PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN OPENSSH PRIVATE KEY-----".as_slice(),
+            b"-----BEGIN OPENSSH PRIVATE".as_slice(),
+        ] {
+            for on_stdout in [false, true] {
+                let (stdout, stderr) = if on_stdout {
+                    (marker.to_vec(), b"other".to_vec())
+                } else {
+                    (b"other".to_vec(), marker.to_vec())
+                };
+                let report = HostCapturedReport::Complete {
+                    end: CapturedProcessEnd::Exited,
+                    exit_code: Some(0),
+                    stdout_bytes: stdout.len() as u64,
+                    stderr_bytes: stderr.len() as u64,
+                    stdout,
+                    stderr,
+                };
+                let wire = serde_json::to_vec(&report).unwrap();
+                let received: HostCapturedReport = serde_json::from_slice(&wire).unwrap();
+                assert!(matches!(
+                    received.validate(settings),
+                    Err(ProcessError::HostProtocol)
+                ));
+            }
+        }
     }
 
     #[test]

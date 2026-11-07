@@ -303,8 +303,8 @@ fn should_create_a_paused_session_and_queue_stdin_without_starting_or_echoing_wo
         String::from_utf8_lossy(&queued.stderr)
     );
     let queued_stdout = String::from_utf8(queued.stdout).unwrap();
-    assert!(queued_stdout.contains("remains paused"));
-    assert!(queued_stdout.contains("no provider or tools were started."));
+    assert!(!queued_stdout.contains("remains paused"));
+    assert!(queued_stdout.contains("No provider or tools were started by this request."));
     assert!(!queued_stdout.contains(prompt));
     assert!(!String::from_utf8_lossy(&queued.stderr).contains(prompt));
 
@@ -337,6 +337,26 @@ fn should_create_a_paused_session_and_queue_stdin_without_starting_or_echoing_wo
             .iter()
             .all(|event| event["event"]["type"] != "message_started")
     );
+    let sequence = inspected["snapshot"]["event_sequence"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let reason = run_cli(
+        &directory,
+        &[
+            "pause-reason",
+            &session_id,
+            "--expected-sequence",
+            &sequence,
+        ],
+    );
+    assert!(reason.status.success());
+    let reason: serde_json::Value = serde_json::from_slice(&reason.stdout).unwrap();
+    assert_eq!(
+        reason["event_sequence"],
+        inspected["snapshot"]["event_sequence"]
+    );
+    assert!(reason.get("reason").is_none());
 
     let hibernated = run_cli(&directory, &["hibernate", &session_id]);
     assert!(
@@ -348,6 +368,18 @@ fn should_create_a_paused_session_and_queue_stdin_without_starting_or_echoing_wo
         String::from_utf8_lossy(&hibernated.stdout)
             .contains("no resources or processes were changed")
     );
+    let stale = run_cli(
+        &directory,
+        &[
+            "pause-reason",
+            &session_id,
+            "--expected-sequence",
+            &sequence,
+        ],
+    );
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("session event sequence changed"));
 
     let hibernated_state = run_cli(
         &directory,
@@ -410,6 +442,2386 @@ fn should_create_a_paused_session_and_queue_stdin_without_starting_or_echoing_wo
 }
 
 #[test]
+fn should_remove_only_the_versioned_queued_message_via_cli() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    let queued = registry
+        .enqueue("session-1", message("m1", "synthetic"), 11)
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let sequence = queued.event_sequence.to_string();
+    let removed = run_cli(
+        &directory,
+        &[
+            "queue-remove",
+            "session-1",
+            "m1",
+            "--expected-sequence",
+            &sequence,
+        ],
+    );
+    assert!(
+        removed.status.success(),
+        "removal failed: {}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("No work was started"));
+    let retry = run_cli(
+        &directory,
+        &[
+            "queue-remove",
+            "session-1",
+            "m1",
+            "--expected-sequence",
+            &sequence,
+        ],
+    );
+    assert!(!retry.status.success());
+    assert!(retry.stdout.is_empty());
+    let snapshot = run_cli(&directory, &["show", "session-1", "--json"]);
+    assert!(snapshot.status.success());
+    let snapshot: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    assert_eq!(
+        snapshot["snapshot"]["queued_messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(snapshot["snapshot"]["active_message"].is_null());
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+    let registry = SessionRegistry::open(&database).unwrap();
+    assert_eq!(
+        registry.get("session-1").unwrap().event_sequence,
+        queued.event_sequence + 1
+    );
+}
+
+#[test]
+fn should_move_queued_messages_via_cli_without_starting_work() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    registry
+        .enqueue("session-1", message("m1", "first"), 11)
+        .unwrap();
+    let queued = registry
+        .enqueue("session-1", message("m2", "second"), 12)
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let sequence = queued.event_sequence.to_string();
+    let args = [
+        "queue-move",
+        "session-1",
+        "m2",
+        "--before",
+        "m1",
+        "--expected-sequence",
+        &sequence,
+    ];
+    let moved = run_cli(&directory, &args);
+    assert!(
+        moved.status.success(),
+        "move failed: {}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    assert!(String::from_utf8_lossy(&moved.stdout).contains("No work was started"));
+    let stale = run_cli(&directory, &args);
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    let snapshot = run_cli(&directory, &["show", "session-1", "--json"]);
+    assert!(snapshot.status.success());
+    let snapshot: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    assert_eq!(snapshot["snapshot"]["queued_messages"][0]["id"], "m2");
+    assert_eq!(snapshot["snapshot"]["queued_messages"][1]["id"], "m1");
+    assert!(snapshot["snapshot"]["active_message"].is_null());
+    let next_sequence = snapshot["snapshot"]["event_sequence"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let to_end = run_cli(
+        &directory,
+        &[
+            "queue-move",
+            "session-1",
+            "m2",
+            "--end",
+            "--expected-sequence",
+            &next_sequence,
+        ],
+    );
+    assert!(
+        to_end.status.success(),
+        "move to end failed: {}",
+        String::from_utf8_lossy(&to_end.stderr)
+    );
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+    let registry = SessionRegistry::open(&database).unwrap();
+    let session = registry.get("session-1").unwrap();
+    assert_eq!(session.queued_messages[0].id, "m1");
+    assert_eq!(session.queued_messages[1].id, "m2");
+    assert!(session.active_message.is_none());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn account_listing_redacts_other_accounts_tokens_in_text_and_json() {
+    use sha2::{Digest, Sha256};
+
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = "synthetic-cross-account-secret";
+    let records = [
+        serde_json::json!({"version": 1, "client_id": "ordinary-client", "subject": "ordinary-subject", "email": "ordinary@example.invalid", "scopes": [], "access_token": marker, "refresh_token": "other-refresh", "id_token": "other-id", "expires_at_unix_seconds": 123}),
+        serde_json::json!({"version": 1, "client_id": format!("client-{marker}"), "subject": format!("subject-{marker}"), "email": format!("{marker}@example.invalid"), "scopes": [], "access_token": "second-access", "refresh_token": null, "id_token": "second-id", "expires_at_unix_seconds": 123}),
+    ];
+    let mut files = Vec::new();
+    for record in records {
+        let client_id = record["client_id"].as_str().unwrap();
+        let digest = Sha256::digest(client_id.as_bytes());
+        let path = data_directory.join(format!("chatgpt-{digest:x}.json"));
+        let content = serde_json::to_vec(&record).unwrap();
+        fs::write(&path, &content).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        files.push((path, content));
+    }
+    for args in [
+        vec!["chatgpt", "accounts"],
+        vec!["chatgpt", "accounts", "--json"],
+    ] {
+        let output = run_cli(&directory, &args);
+        assert!(output.status.success(), "account listing failed");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains(marker));
+        assert!(text.contains("ordinary-client"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(marker));
+        if args.contains(&"--json") {
+            let entries: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(entries.as_array().unwrap().len(), 2);
+            assert!(
+                entries
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["client_id"] == "" && entry["email"].is_null())
+            );
+        }
+    }
+    for (path, original) in files {
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+}
+
+#[test]
+fn hibernate_and_wake_reject_wrong_target_and_lost_response() {
+    use std::os::unix::net::UnixListener;
+
+    for operation in ["hibernate", "wake"] {
+        for mode in 0..3 {
+            let directory = PrivateDir::new();
+            let data_directory = user_data_directory(&directory);
+            fs::create_dir_all(&data_directory).unwrap();
+            fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+            let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).unwrap();
+                let mut body = vec![0; u32::from_be_bytes(header) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                    serde_json::from_slice(&body).unwrap();
+                match operation {
+                    "hibernate" => assert!(matches!(
+                        request.payload,
+                        carapana_protocol::DaemonRequest::HibernateSession { .. }
+                    )),
+                    _ => assert!(matches!(
+                        request.payload,
+                        carapana_protocol::DaemonRequest::WakeSession { .. }
+                    )),
+                }
+                if mode != 1 {
+                    let response = if mode == 2 {
+                        carapana_protocol::DaemonResponse::Error {
+                            code: carapana_protocol::DaemonErrorCode::StorageUnavailable,
+                        }
+                    } else if operation == "hibernate" {
+                        carapana_protocol::DaemonResponse::SessionHibernated {
+                            session_id: "synthetic-other-session".into(),
+                        }
+                    } else {
+                        carapana_protocol::DaemonResponse::SessionWoken {
+                            session_id: "synthetic-other-session".into(),
+                        }
+                    };
+                    let body =
+                        serde_json::to_vec(&carapana_protocol::Envelope::new(response)).unwrap();
+                    stream
+                        .write_all(&(body.len() as u32).to_be_bytes())
+                        .unwrap();
+                    stream.write_all(&body).unwrap();
+                }
+                drop(stream);
+                listener
+            });
+            let output = run_cli(&directory, &[operation, "session-1"]);
+            let listener = server.join().unwrap();
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("outcome may be uncertain"));
+            assert!(error.contains("inspect session before retry"));
+            if mode == 2 {
+                assert!(error.contains("StorageUnavailable"));
+            }
+            assert!(!error.contains("synthetic-other-session"));
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}
+
+#[test]
+fn recovery_rejects_success_for_a_different_target() {
+    use std::os::unix::net::UnixListener;
+
+    for scenario in ["ack", "resume"] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let server = thread::spawn(move || {
+            let count = if scenario == "resume" { 2 } else { 1 };
+            for index in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).unwrap();
+                let mut body = vec![0; u32::from_be_bytes(header) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let _: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                    serde_json::from_slice(&body).unwrap();
+                let response = if scenario == "ack" {
+                    carapana_protocol::DaemonResponse::RecoveryPathAcknowledged {
+                        path: "synthetic-unrelated-path".into(),
+                        status: carapana_protocol::WorkspaceFileReviewStatus::Changed,
+                    }
+                } else if index == 0 {
+                    carapana_protocol::DaemonResponse::WorkspaceReview {
+                        review: carapana_protocol::WorkspaceFileReview { files: vec![] },
+                    }
+                } else {
+                    carapana_protocol::DaemonResponse::RecoveryResumed {
+                        session_id: "synthetic-unrelated-session".into(),
+                    }
+                };
+                let body = serde_json::to_vec(&carapana_protocol::Envelope::new(response)).unwrap();
+                stream
+                    .write_all(&(body.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+            listener
+        });
+        let args = if scenario == "ack" {
+            vec![
+                "acknowledge-recovery-path",
+                "session-1",
+                "source.txt",
+                "--confirm",
+            ]
+        } else {
+            vec!["resume-recovered", "session-1", "--confirm"]
+        };
+        let output = run_cli(&directory, &args);
+        let listener = server.join().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("outcome may be uncertain"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-unrelated"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("synthetic-unrelated"));
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn recovery_ipc_failures_do_not_echo_or_retry() {
+    use std::os::unix::net::UnixListener;
+
+    for (scenario, lost) in [
+        ("ack", false),
+        ("ack", true),
+        ("preflight", false),
+        ("resume", false),
+        ("resume", true),
+    ] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let server = thread::spawn(move || {
+            let requests = if scenario == "resume" { 2 } else { 1 };
+            for index in 0..requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).unwrap();
+                let mut body = vec![0; u32::from_be_bytes(header) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                    serde_json::from_slice(&body).unwrap();
+                if scenario == "ack" {
+                    assert!(matches!(
+                        request.payload,
+                        carapana_protocol::DaemonRequest::AcknowledgeRecoveryPath { .. }
+                    ));
+                } else if index == 0 {
+                    assert!(matches!(
+                        request.payload,
+                        carapana_protocol::DaemonRequest::ReviewWorkspace { .. }
+                    ));
+                } else {
+                    assert!(matches!(
+                        request.payload,
+                        carapana_protocol::DaemonRequest::ResumeRecovered { .. }
+                    ));
+                }
+                if lost && index + 1 == requests {
+                    continue;
+                }
+                let response = if scenario == "resume" && index == 0 {
+                    carapana_protocol::DaemonResponse::WorkspaceReview {
+                        review: carapana_protocol::WorkspaceFileReview { files: vec![] },
+                    }
+                } else {
+                    carapana_protocol::DaemonResponse::SessionCreated {
+                        session_id: "synthetic-private-response".into(),
+                    }
+                };
+                let body = serde_json::to_vec(&carapana_protocol::Envelope::new(response)).unwrap();
+                stream
+                    .write_all(&(body.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+            listener
+        });
+        let arguments = if scenario == "ack" {
+            vec![
+                "acknowledge-recovery-path",
+                "session-1",
+                "file.txt",
+                "--confirm",
+            ]
+        } else {
+            vec!["resume-recovered", "session-1", "--confirm"]
+        };
+        let output = run_cli(&directory, &arguments);
+        let listener = server.join().unwrap();
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("synthetic-private-response"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-private-response"));
+        if scenario != "preflight" {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("outcome may be uncertain"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("inspect"));
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn unexpected_read_responses_do_not_echo_private_fields() {
+    use std::os::unix::net::UnixListener;
+
+    for arguments in [
+        vec!["sessions"],
+        vec!["attention"],
+        vec!["review-workspace", "session-1"],
+    ] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut body = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut body).unwrap();
+            let _: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                serde_json::from_slice(&body).unwrap();
+            let response = carapana_protocol::DaemonResponse::SessionCreated {
+                session_id: "synthetic-private-field".into(),
+            };
+            let body = serde_json::to_vec(&carapana_protocol::Envelope::new(response)).unwrap();
+            stream
+                .write_all(&(body.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        let output = run_cli(&directory, &arguments);
+        server.join().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected response"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-private-field"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("synthetic-private-field"));
+    }
+}
+
+#[test]
+fn create_uncertain_response_requires_inspection_without_retry() {
+    use std::os::unix::net::UnixListener;
+
+    for kind in ["lost", "incompatible", "empty-id", "error"] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let database = data_directory.join("sessions.sqlite3");
+        drop(SessionRegistry::open(&database).unwrap());
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let db_path = database.clone();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut body = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut body).unwrap();
+            let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                serde_json::from_slice(&body).unwrap();
+            assert!(matches!(
+                request.payload,
+                carapana_protocol::DaemonRequest::CreateSession { .. }
+            ));
+            SessionRegistry::open(&db_path)
+                .unwrap()
+                .create("committed", 10)
+                .unwrap();
+            let response = match kind {
+                "lost" => None,
+                "incompatible" => Some(carapana_protocol::DaemonResponse::Sessions {
+                    sessions: Vec::new(),
+                }),
+                "empty-id" => Some(carapana_protocol::DaemonResponse::SessionCreated {
+                    session_id: String::new(),
+                }),
+                _ => Some(carapana_protocol::DaemonResponse::Error {
+                    code: carapana_protocol::DaemonErrorCode::StorageUnavailable,
+                }),
+            };
+            if let Some(response) = response {
+                let body = serde_json::to_vec(&carapana_protocol::Envelope::new(response)).unwrap();
+                stream
+                    .write_all(&(body.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+            drop(stream);
+            listener
+        });
+        let output = run_cli(
+            &directory,
+            &["create", "--workspace", "/synthetic-private-workspace"],
+        );
+        let listener = worker.join().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("outcome may be uncertain"));
+        assert!(error.contains("inspect sessions before retry"));
+        assert!(!error.contains("synthetic-private-workspace"));
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(
+            SessionRegistry::open(&database)
+                .unwrap()
+                .get("committed")
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn queue_does_not_claim_active_session_is_paused() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    registry
+        .enqueue("session-1", message("active", "synthetic active"), 11)
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.start_next("session-1", 20).unwrap();
+    let input = br#"{"text":"synthetic queued","selection":{"profile":"ask","work":"plan","autonomy":"ask","provider":"mock","model":"mock-model","variant":"default"}}"#;
+    let output = run_cli_with_stdin(&directory, &["queue", "session-1"], input);
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("remains paused"));
+    let state = registry.get("session-1").unwrap();
+    assert_eq!(state.active_message.unwrap().id, "active");
+    assert_eq!(state.queued_messages.len(), 1);
+    assert_eq!(state.queued_messages[0].text, "synthetic queued");
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+}
+
+#[test]
+fn enqueue_uncertain_response_reports_inspection_and_does_not_retry() {
+    use std::os::unix::net::UnixListener;
+
+    for response_kind in ["lost", "incompatible", "wrong-session", "empty-id", "error"] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let database = data_directory.join("sessions.sqlite3");
+        let mut registry = SessionRegistry::open(&database).unwrap();
+        registry.create("session-1", 10).unwrap();
+        drop(registry);
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let db_path = database.clone();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut frame = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut frame).unwrap();
+            let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                serde_json::from_slice(&frame).unwrap();
+            let carapana_protocol::DaemonRequest::EnqueueMessage {
+                session_id,
+                text,
+                selection,
+                origin,
+            } = request.payload
+            else {
+                panic!("unexpected request")
+            };
+            let message = QueuedMessage {
+                id: "committed".into(),
+                text,
+                selection,
+                origin: origin.as_str().into(),
+            };
+            SessionRegistry::open(&db_path)
+                .unwrap()
+                .enqueue(&session_id, message, 11)
+                .unwrap();
+            let response = match response_kind {
+                "incompatible" => Some(carapana_protocol::DaemonResponse::Sessions {
+                    sessions: Vec::new(),
+                }),
+                "wrong-session" => Some(carapana_protocol::DaemonResponse::MessageQueued {
+                    session_id: "other-session".into(),
+                    message_id: "committed".into(),
+                }),
+                "empty-id" => Some(carapana_protocol::DaemonResponse::MessageQueued {
+                    session_id: "session-1".into(),
+                    message_id: "".into(),
+                }),
+                "error" => Some(carapana_protocol::DaemonResponse::Error {
+                    code: carapana_protocol::DaemonErrorCode::StorageUnavailable,
+                }),
+                _ => None,
+            };
+            if let Some(response) = response {
+                let body = serde_json::to_vec(&carapana_protocol::Envelope::new(response)).unwrap();
+                stream
+                    .write_all(&(body.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+            drop(stream);
+            listener
+        });
+        let input = br#"{"text":"synthetic private intent","selection":{"profile":"ask","work":"plan","autonomy":"ask","provider":"mock","model":"mock-model","variant":"default"}}"#;
+        let output = run_cli_with_stdin(&directory, &["queue", "session-1"], input);
+        let listener = worker.join().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("outcome may be uncertain"));
+        assert!(error.contains("inspect session before retry"));
+        assert!(!error.contains("synthetic private intent"));
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let state = SessionRegistry::open(&database)
+            .unwrap()
+            .get("session-1")
+            .unwrap();
+        assert_eq!(state.queued_messages.len(), 1);
+        assert_eq!(state.queued_messages[0].text, "synthetic private intent");
+        assert!(state.active_message.is_none());
+    }
+}
+
+#[test]
+fn queue_mutation_lost_response_reports_uncertain_and_does_not_retry() {
+    use std::os::unix::net::UnixListener;
+
+    for (operation, mode) in [
+        ("remove", 0),
+        ("move", 0),
+        ("remove", 1),
+        ("move", 1),
+        ("remove", 2),
+        ("move", 2),
+    ] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let database = data_directory.join("sessions.sqlite3");
+        let mut registry = SessionRegistry::open(&database).unwrap();
+        registry.create("session-1", 10).unwrap();
+        registry
+            .enqueue("session-1", message("first", "synthetic first"), 11)
+            .unwrap();
+        let initial = registry
+            .enqueue("session-1", message("second", "synthetic second"), 12)
+            .unwrap();
+        drop(registry);
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let db_path = database.clone();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut frame = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut frame).unwrap();
+            let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                serde_json::from_slice(&frame).unwrap();
+            let mut registry = SessionRegistry::open(&db_path).unwrap();
+            match request.payload {
+                carapana_protocol::DaemonRequest::RemoveQueuedMessage {
+                    session_id,
+                    message_id,
+                    expected_sequence,
+                } => {
+                    registry
+                        .remove_queued_message(&session_id, &message_id, expected_sequence, 13)
+                        .unwrap();
+                }
+                carapana_protocol::DaemonRequest::MoveQueuedMessage {
+                    session_id,
+                    message_id,
+                    before_message_id,
+                    expected_sequence,
+                } => {
+                    registry
+                        .move_queued_message(
+                            &session_id,
+                            &message_id,
+                            before_message_id.as_deref(),
+                            expected_sequence,
+                            13,
+                        )
+                        .unwrap();
+                }
+                _ => panic!("unexpected request"),
+            }
+            if mode != 0 {
+                let payload = if mode == 1 {
+                    carapana_protocol::DaemonResponse::Sessions {
+                        sessions: Vec::new(),
+                    }
+                } else {
+                    carapana_protocol::DaemonResponse::Error {
+                        code: carapana_protocol::DaemonErrorCode::StorageUnavailable,
+                    }
+                };
+                let response = carapana_protocol::Envelope::new(payload);
+                let body = serde_json::to_vec(&response).unwrap();
+                stream
+                    .write_all(&(body.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+            drop(stream);
+            listener
+        });
+        let sequence = initial.event_sequence.to_string();
+        let output = if operation == "remove" {
+            run_cli(
+                &directory,
+                &[
+                    "queue-remove",
+                    "session-1",
+                    "first",
+                    "--expected-sequence",
+                    &sequence,
+                ],
+            )
+        } else {
+            run_cli(
+                &directory,
+                &[
+                    "queue-move",
+                    "session-1",
+                    "second",
+                    "--before",
+                    "first",
+                    "--expected-sequence",
+                    &sequence,
+                ],
+            )
+        };
+        let listener = worker.join().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("outcome may be uncertain"));
+        assert!(error.contains("inspect session before retry"));
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let registry = SessionRegistry::open(&database).unwrap();
+        let state = registry.get("session-1").unwrap();
+        assert_eq!(state.event_sequence, initial.event_sequence + 1);
+        assert_eq!(state.queued_messages[0].id, "second");
+        assert_eq!(
+            state.queued_messages.len(),
+            if operation == "remove" { 1 } else { 2 }
+        );
+        assert!(state.active_message.is_none());
+    }
+}
+
+#[test]
+fn queue_item_cli_reads_large_queue_and_detects_conflict() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    for index in 0..9 {
+        registry
+            .enqueue(
+                "session-1",
+                message(&format!("item-{index}"), &"x".repeat(8192)),
+                11,
+            )
+            .unwrap();
+    }
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    let timeline = run_cli(&directory, &["queue-timeline", "session-1"]);
+    assert!(timeline.status.success());
+    let metadata: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    assert_eq!(metadata["events"].as_array().unwrap().len(), 10);
+    assert_eq!(metadata["next_sequence"], 10);
+    assert_eq!(metadata["has_more"], false);
+    let serialized = String::from_utf8(timeline.stdout).unwrap();
+    assert!(!serialized.contains("item-0"));
+    assert!(!serialized.contains("model-"));
+    assert!(!serialized.contains(&"x".repeat(100)));
+    let terminal = run_cli(
+        &directory,
+        &["queue-timeline", "session-1", "--after", "10"],
+    );
+    assert!(terminal.status.success());
+    let terminal: serde_json::Value = serde_json::from_slice(&terminal.stdout).unwrap();
+    assert_eq!(terminal["events"].as_array().unwrap().len(), 0);
+    let invalid = run_cli(
+        &directory,
+        &["queue-timeline", "session-1", "--after", "11"],
+    );
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    let first = run_cli(
+        &directory,
+        &["queue-item", "session-1", "--max-bytes", "65536"],
+    );
+    assert!(first.status.success());
+    let page: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(page["item"]["id"], "item-0");
+    assert_eq!(page["item"]["text"].as_str().unwrap().len(), 8192);
+    assert_eq!(page["has_more"], true);
+    let sequence = page["event_sequence"].as_i64().unwrap();
+    for options in [&["--text"][..], &["--text", "--ipc-page"][..]] {
+        let mut args = vec!["queue-identities", "session-1", "--limit", "2"];
+        args.extend_from_slice(options);
+        let result = run_cli(&directory, &args);
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.contains("0\titem-0"));
+        assert!(text.contains("1\titem-1"));
+        assert!(text.contains("Next index: 2"));
+        assert!(!text.contains("model-"));
+        assert!(!text.contains(&"x".repeat(100)));
+    }
+    let mut start = 0;
+    let mut collected = Vec::new();
+    loop {
+        let start_text = start.to_string();
+        let sequence_text = sequence.to_string();
+        let result = run_cli(
+            &directory,
+            &[
+                "queue-identities",
+                "session-1",
+                "--index",
+                &start_text,
+                "--expected-sequence",
+                &sequence_text,
+                "--limit",
+                "4",
+            ],
+        );
+        assert!(result.status.success());
+        let identities: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(identities["event_sequence"], sequence);
+        assert_eq!(identities["index"], start);
+        assert!(identities.get("text").is_none());
+        assert!(identities.get("selection").is_none());
+        for id in identities["message_ids"].as_array().unwrap() {
+            collected.push(id.as_str().unwrap().to_string());
+        }
+        if !identities["has_more"].as_bool().unwrap() {
+            assert!(identities.get("next_index").is_none());
+            break;
+        }
+        start = identities["next_index"].as_u64().unwrap();
+    }
+    assert_eq!(
+        collected,
+        (0..9)
+            .map(|index| format!("item-{index}"))
+            .collect::<Vec<_>>()
+    );
+    let mut batch_start = 0;
+    let mut batch_ids = Vec::new();
+    loop {
+        let start_text = batch_start.to_string();
+        let sequence_text = sequence.to_string();
+        let result = run_cli(
+            &directory,
+            &[
+                "queue-identities",
+                "session-1",
+                "--index",
+                &start_text,
+                "--expected-sequence",
+                &sequence_text,
+                "--limit",
+                "4",
+                "--ipc-page",
+            ],
+        );
+        assert!(result.status.success());
+        let page: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(page["event_sequence"], sequence);
+        for id in page["message_ids"].as_array().unwrap() {
+            batch_ids.push(id.as_str().unwrap().to_string());
+        }
+        if !page["has_more"].as_bool().unwrap() {
+            break;
+        }
+        batch_start = page["next_index"].as_u64().unwrap();
+    }
+    assert_eq!(batch_ids, collected);
+    let identity = run_cli(
+        &directory,
+        &[
+            "queue-identity",
+            "session-1",
+            "--index",
+            "1",
+            "--expected-sequence",
+            &sequence.to_string(),
+        ],
+    );
+    assert!(identity.status.success());
+    let metadata: serde_json::Value = serde_json::from_slice(&identity.stdout).unwrap();
+    assert_eq!(metadata["message_id"], "item-1");
+    assert_eq!(metadata["index"], 1);
+    assert_eq!(metadata["event_sequence"], sequence);
+    assert_eq!(metadata["has_more"], true);
+    assert!(metadata.get("text").is_none());
+    assert!(metadata.get("selection").is_none());
+    let terminal = run_cli(
+        &directory,
+        &[
+            "queue-item",
+            "session-1",
+            "--index",
+            "9",
+            "--expected-sequence",
+            &sequence.to_string(),
+            "--max-bytes",
+            "65536",
+        ],
+    );
+    assert!(terminal.status.success());
+    let end: serde_json::Value = serde_json::from_slice(&terminal.stdout).unwrap();
+    assert_eq!(end["event_sequence"], sequence);
+    assert_eq!(end["index"], 9);
+    assert_eq!(end["has_more"], false);
+    assert!(end.get("item").is_none());
+    let sequence_text = sequence.to_string();
+    for arguments in [
+        vec!["--index", "9", "--max-bytes", "65536"],
+        vec![
+            "--index",
+            "10",
+            "--expected-sequence",
+            sequence_text.as_str(),
+            "--max-bytes",
+            "65536",
+        ],
+    ] {
+        let mut args = vec!["queue-item", "session-1"];
+        args.extend(arguments);
+        let invalid = run_cli(&directory, &args);
+        assert!(!invalid.status.success());
+        assert!(invalid.stdout.is_empty());
+    }
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry
+        .enqueue("session-1", message("later", "new"), 12)
+        .unwrap();
+    let stale_identity = run_cli(
+        &directory,
+        &[
+            "queue-identity",
+            "session-1",
+            "--index",
+            "1",
+            "--expected-sequence",
+            &sequence.to_string(),
+        ],
+    );
+    assert!(!stale_identity.status.success());
+    assert!(stale_identity.stdout.is_empty());
+    let stale_terminal = run_cli(
+        &directory,
+        &[
+            "queue-item",
+            "session-1",
+            "--index",
+            "9",
+            "--expected-sequence",
+            &sequence.to_string(),
+            "--max-bytes",
+            "65536",
+        ],
+    );
+    assert!(!stale_terminal.status.success());
+    assert!(stale_terminal.stdout.is_empty());
+    let conflict = run_cli(
+        &directory,
+        &[
+            "queue-item",
+            "session-1",
+            "--index",
+            "1",
+            "--expected-sequence",
+            &sequence.to_string(),
+            "--max-bytes",
+            "65536",
+        ],
+    );
+    assert!(!conflict.status.success());
+    assert!(conflict.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("Conflict"));
+    assert_eq!(registry.get("session-1").unwrap().queued_messages.len(), 10);
+}
+
+#[test]
+fn queue_identity_cli_starts_without_sequence_for_oversized_first_item() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    registry
+        .enqueue("session-1", message("first", "original"), 11)
+        .unwrap();
+    drop(registry);
+    let status = Command::new("python3").arg("-c").arg("import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nt='x'*(1024*1024+1)\nc.execute(\"UPDATE session_events SET payload_json=json_set(payload_json, '$.message.text', ?) WHERE session_id='session-1' AND event_type='message_queued'\", (t,))\nc.execute(\"UPDATE session_snapshots SET state_json=json_set(state_json, '$.queued_messages[0].text', ?) WHERE session_id='session-1'\", (t,))\nc.commit()").arg(&database).status().unwrap();
+    assert!(status.success());
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    let result = run_cli(&directory, &["queue-identity", "session-1", "--index", "0"]);
+    assert!(result.status.success());
+    let identity: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(identity["message_id"], "first");
+    assert_eq!(identity["event_sequence"], 2);
+    assert!(identity.get("text").is_none());
+    assert!(identity.get("selection").is_none());
+    let invalid = run_cli(&directory, &["queue-identity", "session-1", "--index", "1"]);
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    let registry = SessionRegistry::open(&database).unwrap();
+    assert_eq!(
+        registry.get("session-1").unwrap().queued_messages[0]
+            .text
+            .len(),
+        1024 * 1024 + 1
+    );
+}
+
+#[test]
+fn queue_identities_cli_does_not_emit_partial_page_on_conflict() {
+    use carapana_protocol::{DaemonRequest, DaemonResponse, Envelope, QueueItemIdentityResult};
+    use std::os::unix::net::UnixListener;
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+    let worker = thread::spawn(move || {
+        for turn in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut bytes = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut bytes).unwrap();
+            let request: Envelope<DaemonRequest> = serde_json::from_slice(&bytes).unwrap();
+            let result = if turn == 0 {
+                assert!(matches!(
+                    request.payload,
+                    DaemonRequest::QueueHeadIdentity { .. }
+                ));
+                QueueItemIdentityResult::Found {
+                    event_sequence: 10,
+                    index: 0,
+                    message_id: "first".into(),
+                    has_more: true,
+                }
+            } else {
+                assert!(matches!(
+                    request.payload,
+                    DaemonRequest::QueueItemIdentity {
+                        index: 1,
+                        expected_sequence: 10,
+                        ..
+                    }
+                ));
+                QueueItemIdentityResult::Conflict
+            };
+            let encoded =
+                serde_json::to_vec(&Envelope::new(DaemonResponse::QueueItemIdentity { result }))
+                    .unwrap();
+            stream
+                .write_all(&(encoded.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&encoded).unwrap();
+        }
+    });
+    let result = run_cli(
+        &directory,
+        &["queue-identities", "session-1", "--limit", "4"],
+    );
+    worker.join().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn queue_identity_cli_initial_request_contains_no_fragment_request() {
+    use carapana_protocol::{DaemonRequest, DaemonResponse, Envelope, QueueItemIdentityResult};
+    use std::os::unix::net::UnixListener;
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut header = [0; 4];
+        stream.read_exact(&mut header).unwrap();
+        let mut request = vec![0; u32::from_be_bytes(header) as usize];
+        stream.read_exact(&mut request).unwrap();
+        let decoded: Envelope<DaemonRequest> = serde_json::from_slice(&request).unwrap();
+        assert!(matches!(
+            decoded.payload,
+            DaemonRequest::QueueHeadIdentity { .. }
+        ));
+        let response = DaemonResponse::QueueItemIdentity {
+            result: QueueItemIdentityResult::Conflict,
+        };
+        let bytes = serde_json::to_vec(&Envelope::new(response)).unwrap();
+        stream
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(&bytes).unwrap();
+    });
+    let result = run_cli(&directory, &["queue-identity", "session-1", "--index", "0"]);
+    worker.join().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn queue_identities_ipc_page_rejects_incompatible_response_without_fallback() {
+    use carapana_protocol::{DaemonRequest, DaemonResponse, Envelope, QueueIdentitiesPageResult};
+    use std::os::unix::net::UnixListener;
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut header = [0; 4];
+        stream.read_exact(&mut header).unwrap();
+        let mut bytes = vec![0; u32::from_be_bytes(header) as usize];
+        stream.read_exact(&mut bytes).unwrap();
+        let request: Envelope<DaemonRequest> = serde_json::from_slice(&bytes).unwrap();
+        assert!(matches!(
+            request.payload,
+            DaemonRequest::QueueIdentitiesPage { .. }
+        ));
+        let response = Envelope::new(DaemonResponse::QueueIdentitiesPage {
+            result: QueueIdentitiesPageResult::Page {
+                event_sequence: 10,
+                index: 0,
+                message_ids: vec![],
+                has_more: true,
+            },
+        });
+        let encoded = serde_json::to_vec(&response).unwrap();
+        stream
+            .write_all(&(encoded.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(&encoded).unwrap();
+    });
+    let result = run_cli(
+        &directory,
+        &[
+            "queue-identities",
+            "session-1",
+            "--limit",
+            "4",
+            "--ipc-page",
+        ],
+    );
+    worker.join().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn pause_reason_rejects_invalid_sequence_and_success_from_peer() {
+    use carapana_protocol::{DaemonRequest, DaemonResponse, Envelope, Outcome};
+    use std::os::unix::net::UnixListener;
+    for (sequence, reason) in [(0, None), (-1, None), (1, Some(Outcome::Success))] {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut bytes = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut bytes).unwrap();
+            let request: Envelope<DaemonRequest> = serde_json::from_slice(&bytes).unwrap();
+            assert!(matches!(
+                request.payload,
+                DaemonRequest::InspectPauseReason { .. }
+            ));
+            let response = Envelope::new(DaemonResponse::PauseReason {
+                event_sequence: sequence,
+                reason,
+            });
+            let bytes = serde_json::to_vec(&response).unwrap();
+            stream
+                .write_all(&(bytes.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&bytes).unwrap();
+        });
+        let result = run_cli(&directory, &["pause-reason", "session-1"]);
+        worker.join().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn queue_timeline_paginates_without_attachment_or_event_payloads() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    for index in 0..20 {
+        registry
+            .enqueue(
+                "session-1",
+                message(&format!("private-{index}"), &"x".repeat(8192)),
+                11,
+            )
+            .unwrap();
+    }
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    let first = run_cli(&directory, &["queue-timeline", "session-1"]);
+    assert!(first.status.success());
+    let first: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first["events"].as_array().unwrap().len(), 16);
+    assert_eq!(first["next_sequence"], 16);
+    assert_eq!(first["has_more"], true);
+    let filtered = run_cli(
+        &directory,
+        &["queue-timeline", "session-1", "--event-type", "paused"],
+    );
+    assert!(filtered.status.success());
+    let filtered: serde_json::Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert!(filtered["events"].as_array().unwrap().is_empty());
+    assert_eq!(filtered["next_sequence"], 16);
+    assert_eq!(filtered["has_more"], true);
+    let selected = run_cli(
+        &directory,
+        &[
+            "queue-timeline",
+            "session-1",
+            "--event-type",
+            "created",
+            "--text",
+        ],
+    );
+    assert!(selected.status.success());
+    let selected = String::from_utf8(selected.stdout).unwrap();
+    assert!(selected.contains("1\t10\tcreated"));
+    assert!(!selected.contains("message_queued"));
+    assert!(selected.contains("Next sequence: 16 · More: true"));
+    let invalid = run_cli(
+        &directory,
+        &["queue-timeline", "session-1", "--event-type", "unknown"],
+    );
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    let human = run_cli(&directory, &["queue-timeline", "session-1", "--text"]);
+    assert!(human.status.success());
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("1\t10\tcreated"));
+    assert!(human.contains("16\t11\tmessage_queued"));
+    assert!(human.contains("Next sequence: 16 · More: true"));
+    assert!(!human.contains("private-"));
+    assert!(!human.contains(&"x".repeat(100)));
+    let second = run_cli(
+        &directory,
+        &["queue-timeline", "session-1", "--after", "16"],
+    );
+    assert!(second.status.success());
+    assert!(
+        !second
+            .stdout
+            .windows(b"private-".len())
+            .any(|window| window == b"private-")
+    );
+    let second: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second["events"].as_array().unwrap().len(), 5);
+    assert_eq!(second["events"][0]["sequence"], 17);
+    assert_eq!(second["next_sequence"], 21);
+    assert_eq!(second["has_more"], false);
+    let empty = run_cli(
+        &directory,
+        &["queue-timeline", "session-1", "--after", "21", "--text"],
+    );
+    assert!(empty.status.success());
+    let empty = String::from_utf8(empty.stdout).unwrap();
+    assert!(empty.contains("Next sequence: 21 · More: false"));
+    assert!(!empty.contains("message_queued"));
+    let sessions = run_cli(&directory, &["sessions", "--json"]);
+    assert!(sessions.status.success());
+    let sessions: serde_json::Value = serde_json::from_slice(&sessions.stdout).unwrap();
+    assert_eq!(sessions[0]["attached_clients"], 0);
+}
+
+#[test]
+fn queue_timeline_rejects_invalid_peer_without_output() {
+    use carapana_protocol::{
+        DaemonRequest, DaemonResponse, Envelope, QueueTimelineBatch, QueueTimelineEntry,
+    };
+    use std::os::unix::net::UnixListener;
+
+    for case in 0..3 {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut request = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut request).unwrap();
+            let decoded: Envelope<DaemonRequest> = serde_json::from_slice(&request).unwrap();
+            assert!(matches!(
+                decoded.payload,
+                DaemonRequest::QueueTimeline {
+                    after_sequence: 0,
+                    ..
+                }
+            ));
+            let response = DaemonResponse::QueueTimeline {
+                batch: QueueTimelineBatch {
+                    events: vec![QueueTimelineEntry {
+                        sequence: if case == 0 { 2 } else { 1 },
+                        occurred_at_ms: 10,
+                        event_type: if case == 1 {
+                            "untrusted".into()
+                        } else {
+                            "created".into()
+                        },
+                    }],
+                    next_sequence: if case == 2 { 2 } else { 1 },
+                    has_more: false,
+                },
+            };
+            let bytes = serde_json::to_vec(&Envelope::new(response)).unwrap();
+            stream
+                .write_all(&(bytes.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&bytes).unwrap();
+        });
+        let result = run_cli(&directory, &["queue-timeline", "session-1"]);
+        worker.join().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn queue_identities_ipc_page_reports_conflict_and_legacy_peer_without_output() {
+    use carapana_protocol::{
+        DaemonRequest, DaemonResponse, Envelope, QueueIdentitiesPageResult, QueueItemIdentityResult,
+    };
+    use std::os::unix::net::UnixListener;
+
+    for case in 0..3 {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut bytes = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut bytes).unwrap();
+            let request: Envelope<DaemonRequest> = serde_json::from_slice(&bytes).unwrap();
+            assert!(matches!(
+                request.payload,
+                DaemonRequest::QueueIdentitiesPage {
+                    index: 1,
+                    expected_sequence: Some(10),
+                    ..
+                }
+            ));
+            let payload = match case {
+                0 => DaemonResponse::QueueIdentitiesPage {
+                    result: QueueIdentitiesPageResult::Conflict,
+                },
+                1 => DaemonResponse::QueueIdentitiesPage {
+                    result: QueueIdentitiesPageResult::IdentityTooLarge,
+                },
+                _ => DaemonResponse::QueueItemIdentity {
+                    result: QueueItemIdentityResult::InvalidCursor,
+                },
+            };
+            let encoded = serde_json::to_vec(&Envelope::new(payload)).unwrap();
+            stream
+                .write_all(&(encoded.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&encoded).unwrap();
+        });
+        let result = run_cli(
+            &directory,
+            &[
+                "queue-identities",
+                "session-1",
+                "--index",
+                "1",
+                "--expected-sequence",
+                "10",
+                "--limit",
+                "4",
+                "--ipc-page",
+            ],
+        );
+        worker.join().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let expected = match case {
+            0 => "Conflict",
+            1 => "IdentityTooLarge",
+            _ => "InvalidPage",
+        };
+        assert!(stderr.contains(expected));
+        let guidance = match case {
+            0 => "restart inspection at index zero",
+            1 => "stored data was not changed",
+            _ => "no automatic fallback was attempted",
+        };
+        assert!(stderr.contains(guidance));
+    }
+}
+
+#[test]
+fn queue_identity_cli_rejects_incompatible_peer_response() {
+    use carapana_protocol::{DaemonResponse, Envelope, QueueItemIdentityResult};
+    use std::os::unix::net::UnixListener;
+    for case in 0..4 {
+        let directory = PrivateDir::new();
+        let data_directory = user_data_directory(&directory);
+        fs::create_dir_all(&data_directory).unwrap();
+        fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut request = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut request).unwrap();
+            let result = if case == 3 {
+                QueueItemIdentityResult::Empty { event_sequence: 10 }
+            } else {
+                QueueItemIdentityResult::Found {
+                    event_sequence: if case == 0 { 11 } else { 10 },
+                    index: if case == 1 { 2 } else { 1 },
+                    message_id: if case == 2 { " ".into() } else { "item".into() },
+                    has_more: false,
+                }
+            };
+            let response = Envelope::new(DaemonResponse::QueueItemIdentity { result });
+            let encoded = serde_json::to_vec(&response).unwrap();
+            stream
+                .write_all(&(encoded.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&encoded).unwrap();
+        });
+        let result = run_cli(
+            &directory,
+            &[
+                "queue-identity",
+                "session-1",
+                "--index",
+                "1",
+                "--expected-sequence",
+                "10",
+            ],
+        );
+        worker.join().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn queue_item_cli_reports_versioned_empty_queue() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    let result = run_cli(
+        &directory,
+        &["queue-item", "session-1", "--max-bytes", "65536"],
+    );
+    assert!(result.status.success());
+    let page: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(page["event_sequence"], 1);
+    assert_eq!(page["index"], 0);
+    assert_eq!(page["has_more"], false);
+    assert!(page.get("item").is_none());
+    let identity = run_cli(&directory, &["queue-identity", "session-1", "--index", "0"]);
+    assert!(identity.status.success());
+    let empty: serde_json::Value = serde_json::from_slice(&identity.stdout).unwrap();
+    assert_eq!(empty["event_sequence"], 1);
+    assert_eq!(empty["index"], 0);
+    assert_eq!(empty["has_more"], false);
+    assert!(empty.get("message_id").is_none());
+    let identities = run_cli(
+        &directory,
+        &["queue-identities", "session-1", "--limit", "4"],
+    );
+    assert!(identities.status.success());
+    let identities: serde_json::Value = serde_json::from_slice(&identities.stdout).unwrap();
+    assert_eq!(identities["event_sequence"], 1);
+    assert_eq!(identities["message_ids"].as_array().unwrap().len(), 0);
+    assert_eq!(identities["has_more"], false);
+    assert!(identities.get("next_index").is_none());
+    let invalid_limit = run_cli(
+        &directory,
+        &["queue-identities", "session-1", "--limit", "65"],
+    );
+    assert!(!invalid_limit.status.success());
+    assert!(invalid_limit.stdout.is_empty());
+    let continuation = run_cli(
+        &directory,
+        &[
+            "queue-identity",
+            "session-1",
+            "--index",
+            "0",
+            "--expected-sequence",
+            "1",
+        ],
+    );
+    assert!(!continuation.status.success());
+    assert!(continuation.stdout.is_empty());
+    let stale = run_cli(
+        &directory,
+        &[
+            "queue-item",
+            "session-1",
+            "--expected-sequence",
+            "2",
+            "--max-bytes",
+            "65536",
+        ],
+    );
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    let registry = SessionRegistry::open(&database).unwrap();
+    let state = registry.get("session-1").unwrap();
+    assert_eq!(state.event_sequence, 1);
+    assert!(state.queued_messages.is_empty());
+}
+
+#[test]
+fn queue_item_cli_rejects_inconsistent_empty_page() {
+    use carapana_protocol::{
+        DaemonResponse, Envelope, QueueItemFragmentResult, QueueItemPageResult,
+    };
+    use std::os::unix::net::UnixListener;
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+    let worker = thread::spawn(move || {
+        for payload in [
+            DaemonResponse::QueueItemFragment {
+                result: QueueItemFragmentResult::NotQueued,
+            },
+            DaemonResponse::QueueItemPage {
+                result: QueueItemPageResult::Page {
+                    event_sequence: 1,
+                    index: 0,
+                    item: None,
+                    has_more: true,
+                },
+            },
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let mut request = vec![0; u32::from_be_bytes(header) as usize];
+            stream.read_exact(&mut request).unwrap();
+            let response = serde_json::to_vec(&Envelope::new(payload)).unwrap();
+            stream
+                .write_all(&(response.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&response).unwrap();
+        }
+    });
+    let result = run_cli(
+        &directory,
+        &["queue-item", "session-1", "--max-bytes", "65536"],
+    );
+    worker.join().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("incompatible"));
+}
+
+#[test]
+fn queue_commands_reject_success_with_invalid_sequence() {
+    use std::os::unix::net::UnixListener;
+    for operation in ["edit", "move", "remove"] {
+        for returned in [3, 5, i64::MAX] {
+            let directory = PrivateDir::new();
+            let data_directory = user_data_directory(&directory);
+            fs::create_dir_all(&data_directory).unwrap();
+            fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+            let draft_path = directory.0.join("draft.json");
+            let draft = br#"{"text":"synthetic private draft","selection":{"profile":"ask","work":"plan","autonomy":"ask","provider":"mock","model":"mock-model","variant":"default"}}"#;
+            fs::write(&draft_path, draft).unwrap();
+            fs::set_permissions(&draft_path, fs::Permissions::from_mode(0o600)).unwrap();
+            let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+            let worker = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).unwrap();
+                let mut body = vec![0; u32::from_be_bytes(header) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+                    serde_json::from_slice(&body).unwrap();
+                let payload = match (operation, request.payload) {
+                    ("edit", carapana_protocol::DaemonRequest::EditQueuedMessage { .. }) => {
+                        carapana_protocol::DaemonResponse::QueueEdit {
+                            result: carapana_protocol::QueueEditResult::Edited {
+                                event_sequence: returned,
+                            },
+                        }
+                    }
+                    ("move", carapana_protocol::DaemonRequest::MoveQueuedMessage { .. }) => {
+                        carapana_protocol::DaemonResponse::QueueMove {
+                            result: carapana_protocol::QueueMoveResult::Moved {
+                                event_sequence: returned,
+                            },
+                        }
+                    }
+                    ("remove", carapana_protocol::DaemonRequest::RemoveQueuedMessage { .. }) => {
+                        carapana_protocol::DaemonResponse::QueueRemoval {
+                            result: carapana_protocol::QueueRemovalResult::Removed {
+                                event_sequence: returned,
+                            },
+                        }
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                let frame = serde_json::to_vec(&carapana_protocol::Envelope::new(payload)).unwrap();
+                stream
+                    .write_all(&(frame.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&frame).unwrap();
+                drop(stream);
+                listener
+            });
+            let output = match operation {
+                "edit" => run_cli(
+                    &directory,
+                    &[
+                        "queue-edit",
+                        "session-1",
+                        "first",
+                        "--expected-sequence",
+                        "3",
+                        "--draft-file",
+                        draft_path.to_str().unwrap(),
+                    ],
+                ),
+                "move" => run_cli(
+                    &directory,
+                    &[
+                        "queue-move",
+                        "session-1",
+                        "second",
+                        "--before",
+                        "first",
+                        "--expected-sequence",
+                        "3",
+                    ],
+                ),
+                _ => run_cli(
+                    &directory,
+                    &[
+                        "queue-remove",
+                        "session-1",
+                        "first",
+                        "--expected-sequence",
+                        "3",
+                    ],
+                ),
+            };
+            let listener = worker.join().unwrap();
+            assert!(!output.status.success(), "{operation} {returned}");
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("outcome may be uncertain"));
+            assert!(error.contains("inspect session before retry"));
+            assert!(!error.contains("synthetic private draft"));
+            assert_eq!(fs::read(&draft_path).unwrap(), draft);
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}
+
+#[test]
+fn queue_edit_typed_error_after_commit_preserves_draft_and_reports_uncertainty() {
+    use std::os::unix::net::UnixListener;
+
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    let initial = registry
+        .enqueue("session-1", message("m1", "original"), 11)
+        .unwrap();
+    drop(registry);
+    let draft_path = directory.0.join("draft.json");
+    let draft = br#"{"text":"synthetic private draft","selection":{"profile":"ask","work":"plan","autonomy":"ask","provider":"mock","model":"mock-model","variant":"default"}}"#;
+    fs::write(&draft_path, draft).unwrap();
+    fs::set_permissions(&draft_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
+    let db_path = database.clone();
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut header = [0; 4];
+        stream.read_exact(&mut header).unwrap();
+        let mut frame = vec![0; u32::from_be_bytes(header) as usize];
+        stream.read_exact(&mut frame).unwrap();
+        let request: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+            serde_json::from_slice(&frame).unwrap();
+        let carapana_protocol::DaemonRequest::EditQueuedMessage {
+            session_id,
+            message_id,
+            text,
+            selection,
+            expected_sequence,
+        } = request.payload
+        else {
+            panic!("unexpected request");
+        };
+        SessionRegistry::open(&db_path)
+            .unwrap()
+            .edit_queued_message(
+                &session_id,
+                &message_id,
+                &text,
+                &selection,
+                expected_sequence,
+                12,
+            )
+            .unwrap();
+        let response = carapana_protocol::Envelope::new(carapana_protocol::DaemonResponse::Error {
+            code: carapana_protocol::DaemonErrorCode::StorageUnavailable,
+        });
+        let body = serde_json::to_vec(&response).unwrap();
+        stream
+            .write_all(&(body.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(&body).unwrap();
+        drop(stream);
+        listener
+    });
+    let sequence = initial.event_sequence.to_string();
+    let output = run_cli(
+        &directory,
+        &[
+            "queue-edit",
+            "session-1",
+            "m1",
+            "--expected-sequence",
+            &sequence,
+            "--draft-file",
+            draft_path.to_str().unwrap(),
+        ],
+    );
+    let listener = worker.join().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("outcome may be uncertain"));
+    assert!(error.contains("inspect session before retry"));
+    assert!(!error.contains("synthetic private draft"));
+    assert_eq!(fs::read(&draft_path).unwrap(), draft);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let state = SessionRegistry::open(&database)
+        .unwrap()
+        .get("session-1")
+        .unwrap();
+    assert_eq!(state.event_sequence, initial.event_sequence + 1);
+    assert_eq!(state.queued_messages[0].text, "synthetic private draft");
+    assert!(state.active_message.is_none());
+}
+
+#[test]
+fn queue_edit_retains_private_draft_after_message_starts() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    let queued = registry
+        .enqueue("session-1", message("m1", "original"), 11)
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let draft_path = directory.0.join("draft.json");
+    let draft = br#"{"text":"synthetic private draft","selection":{"profile":"ask","work":"plan","autonomy":"ask","provider":"mock","model":"mock-model","variant":"default"}}"#;
+    fs::write(&draft_path, draft).unwrap();
+    fs::set_permissions(&draft_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let seq = queued.event_sequence.to_string();
+    let path = draft_path.to_str().unwrap();
+    let edited = run_cli(
+        &directory,
+        &[
+            "queue-edit",
+            "session-1",
+            "m1",
+            "--expected-sequence",
+            &seq,
+            "--draft-file",
+            path,
+        ],
+    );
+    assert!(
+        edited.status.success(),
+        "edit failed: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    assert_eq!(fs::read(&draft_path).unwrap(), draft);
+    let late_draft = br#"{"text":"synthetic late private draft","selection":{"profile":"ask","work":"plan","autonomy":"ask","provider":"mock","model":"mock-model","variant":"default"}}"#;
+    fs::write(&draft_path, late_draft).unwrap();
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    let state = registry.get("session-1").unwrap();
+    let started = registry
+        .start_next("session-1", state.updated_at_ms)
+        .unwrap()
+        .unwrap();
+    let started_seq = started.event_sequence.to_string();
+    let late = run_cli(
+        &directory,
+        &[
+            "queue-edit",
+            "session-1",
+            "m1",
+            "--expected-sequence",
+            &started_seq,
+            "--draft-file",
+            path,
+        ],
+    );
+    assert!(!late.status.success());
+    assert!(late.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&late.stderr).contains("synthetic late private draft"));
+    assert_eq!(fs::read(&draft_path).unwrap(), late_draft);
+    assert_eq!(
+        registry
+            .get("session-1")
+            .unwrap()
+            .active_message
+            .unwrap()
+            .text,
+        "synthetic private draft"
+    );
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+}
+
+#[test]
+fn queue_history_pages_changes_without_message_content() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    let mut state = registry
+        .enqueue("session-1", message("m0", "synthetic hidden original"), 11)
+        .unwrap();
+    for index in 1..17 {
+        state = registry
+            .enqueue(
+                "session-1",
+                message(&format!("m{index}"), "synthetic queued content"),
+                11,
+            )
+            .unwrap();
+    }
+    let selection = state.queued_messages[0].selection.clone();
+    state = registry
+        .edit_queued_message(
+            "session-1",
+            "m0",
+            "synthetic hidden edit",
+            &selection,
+            state.event_sequence,
+            12,
+        )
+        .unwrap();
+    state = registry
+        .move_queued_message("session-1", "m0", Some("m2"), state.event_sequence, 13)
+        .unwrap();
+    state = registry
+        .move_queued_message("session-1", "m0", None, state.event_sequence, 13)
+        .unwrap();
+    registry
+        .remove_queued_message("session-1", "m0", state.event_sequence, 14)
+        .unwrap();
+    registry.start_next("session-1", 15).unwrap();
+    registry
+        .complete("session-1", carapana_protocol::Outcome::Success, 16)
+        .unwrap();
+    let second_started = registry.start_next("session-1", 17).unwrap().unwrap();
+    registry
+        .complete(
+            "session-1",
+            carapana_protocol::Outcome::ValidationIncomplete,
+            18,
+        )
+        .unwrap();
+    registry
+        .enqueue("session-1", message("later", "synthetic later content"), 19)
+        .unwrap();
+    registry.create("manual", 10).unwrap();
+    registry
+        .enqueue("manual", message("manual-message", "synthetic manual"), 11)
+        .unwrap();
+    registry.start_next("manual", 12).unwrap();
+    registry.pause("manual", 13).unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let first = run_cli(&directory, &["queue-history", "session-1", "--after", "0"]);
+    assert!(
+        first.status.success(),
+        "history failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&first.stdout).contains("synthetic"));
+    let first: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first["events"][0]["type"], "message_queued");
+    assert_eq!(first["events"][0]["message_id"], "m0");
+    assert_eq!(first["has_more"], true);
+    let enriched_first = run_cli(
+        &directory,
+        &[
+            "queue-history",
+            "session-1",
+            "--after",
+            "0",
+            "--pause-outcomes",
+        ],
+    );
+    assert!(enriched_first.status.success());
+    let enriched_first: serde_json::Value = serde_json::from_slice(&enriched_first.stdout).unwrap();
+    assert_eq!(enriched_first, first);
+    let cursor = first["next_sequence"].as_i64().unwrap().to_string();
+    let filtered = run_cli(
+        &directory,
+        &["queue-history", "session-1", "--message-id", "m0"],
+    );
+    assert!(filtered.status.success());
+    let filtered: serde_json::Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(filtered["next_sequence"], first["next_sequence"]);
+    assert_eq!(filtered["has_more"], first["has_more"]);
+    assert!(
+        filtered["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["message_id"] == "m0")
+    );
+    assert_eq!(filtered["events"].as_array().unwrap().len(), 1);
+    let no_match = run_cli(
+        &directory,
+        &[
+            "queue-history",
+            "session-1",
+            "--message-id",
+            "not-present",
+            "--text",
+        ],
+    );
+    assert!(no_match.status.success());
+    let no_match = std::str::from_utf8(&no_match.stdout).unwrap();
+    assert!(no_match.contains("No queue events on this page."));
+    assert!(no_match.contains(&format!("Next sequence: {cursor} · More: true")));
+    let enriched = run_cli(
+        &directory,
+        &[
+            "queue-history",
+            "session-1",
+            "--message-id",
+            "m0",
+            "--pause-outcomes",
+        ],
+    );
+    assert!(enriched.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&enriched.stdout).unwrap(),
+        filtered
+    );
+    let first_text = run_cli(&directory, &["queue-history", "session-1", "--text"]);
+    assert!(first_text.status.success());
+    let first_text = std::str::from_utf8(&first_text.stdout).unwrap();
+    assert!(first_text.contains(&format!("Next sequence: {cursor} · More: true")));
+    assert!(first_text.contains("2\t11\tmessage_queued\tmessage_id=m0"));
+    let second = run_cli(
+        &directory,
+        &["queue-history", "session-1", "--after", &cursor],
+    );
+    assert!(second.status.success());
+    assert!(!String::from_utf8_lossy(&second.stdout).contains("synthetic"));
+    let second: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    let second_text = run_cli(
+        &directory,
+        &["queue-history", "session-1", "--after", &cursor, "--text"],
+    );
+    assert!(second_text.status.success());
+    let second_text = std::str::from_utf8(&second_text.stdout).unwrap();
+    assert!(second_text.contains("message_edited\tmessage_id=m0"));
+    assert!(second_text.contains("message_moved\tmessage_id=m0\tbefore_message_id=m2"));
+    assert!(second_text.contains("message_moved\tmessage_id=m0\tdestination=end"));
+    assert!(second_text.contains("message_outcome\tmessage_id=m1\toutcome=success"));
+    assert!(!second_text.contains("synthetic"));
+    let filtered_second = run_cli(
+        &directory,
+        &[
+            "queue-history",
+            "session-1",
+            "--after",
+            &cursor,
+            "--message-id",
+            "m0",
+            "--text",
+        ],
+    );
+    assert!(filtered_second.status.success());
+    let filtered_second = std::str::from_utf8(&filtered_second.stdout).unwrap();
+    assert!(filtered_second.contains("message_edited\tmessage_id=m0"));
+    assert!(filtered_second.contains("message_moved\tmessage_id=m0\tbefore_message_id=m2"));
+    assert!(!filtered_second.contains("message_id=m1"));
+    assert!(!filtered_second.contains("session_paused"));
+    let events = second["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "message_edited" && event["message_id"] == "m0")
+    );
+    assert!(events.iter().any(|event| event["type"] == "message_moved"
+        && event["message_id"] == "m0"
+        && event["before_message_id"] == "m2"));
+    assert!(events.iter().any(|event| event["type"] == "message_moved"
+        && event["message_id"] == "m0"
+        && event.get("before_message_id").is_none()));
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "message_removed" && event["message_id"] == "m0")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "message_started" && event["message_id"] == "m1")
+    );
+    assert!(events.iter().any(|event| event["type"] == "message_outcome"
+        && event["message_id"] == "m1"
+        && event["outcome"] == "success"));
+    assert!(events.iter().any(|event| event["type"] == "session_paused"
+        && event.get("message_id").is_none()
+        && event.get("outcome").is_none()));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "message_outcome" && event["message_id"] == "m2")
+    );
+    assert_eq!(second["has_more"], false);
+    let pause_cursor = second_started.event_sequence.to_string();
+    let enriched = run_cli(
+        &directory,
+        &[
+            "queue-history",
+            "session-1",
+            "--after",
+            &pause_cursor,
+            "--pause-outcomes",
+        ],
+    );
+    assert!(
+        enriched.status.success(),
+        "enriched history failed: {}",
+        String::from_utf8_lossy(&enriched.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&enriched.stdout).contains("synthetic"));
+    let enriched: serde_json::Value = serde_json::from_slice(&enriched.stdout).unwrap();
+    assert!(
+        enriched["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["type"] == "message_paused_for_outcome"
+                && event["message_id"] == "m2"
+                && event["outcome"] == "validation_incomplete")
+    );
+    assert!(
+        enriched["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["type"] == "message_queued" && event["message_id"] == "later")
+    );
+    let manual = run_cli(&directory, &["queue-history", "manual", "--pause-outcomes"]);
+    assert!(manual.status.success());
+    let manual: serde_json::Value = serde_json::from_slice(&manual.stdout).unwrap();
+    assert!(
+        manual["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["type"] == "session_paused"
+                && event.get("message_id").is_none()
+                && event.get("outcome").is_none())
+    );
+    let invalid = run_cli(
+        &directory,
+        &["queue-history", "session-1", "--after", "999999"],
+    );
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+}
+
+#[test]
+fn show_json_escapes_bidi_controls_without_changing_decoded_content() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    let text = "synthetic-\\u202e-\u{061c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}-fim";
+    registry
+        .enqueue("session-1", message("queued", text), 11)
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let output = run_cli(&directory, &["show", "session-1", "--json"]);
+    assert!(output.status.success());
+    let raw = std::str::from_utf8(&output.stdout).unwrap();
+    for control in [
+        '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
+        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ] {
+        assert!(!raw.contains(control));
+    }
+    assert!(raw.contains("\\u202e"));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["snapshot"]["queued_messages"][0]["text"], text);
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+}
+
+#[test]
+fn show_text_lists_active_and_queued_ids_without_message_content() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    registry
+        .enqueue(
+            "session-1",
+            message("active", "synthetic hidden active"),
+            11,
+        )
+        .unwrap();
+    registry.start_next("session-1", 12).unwrap();
+    registry
+        .enqueue(
+            "session-1",
+            message("first\u{202e}id", "synthetic hidden first"),
+            13,
+        )
+        .unwrap();
+    registry
+        .enqueue(
+            "session-1",
+            message("second", "synthetic hidden second"),
+            14,
+        )
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let output = run_cli(&directory, &["show", "session-1"]);
+    assert!(output.status.success());
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(text.contains("Active message: active"));
+    assert!(text.contains("1. first\\u{202e}id"));
+    assert!(text.contains("2. second"));
+    assert!(!text.contains('\u{202e}'));
+    assert!(!text.contains("synthetic hidden"));
+    assert!(!text.contains("mock-model"));
+    let events = run_cli(&directory, &["show", "session-1", "--events-after", "0"]);
+    assert!(events.status.success());
+    let text = std::str::from_utf8(&events.stdout).unwrap();
+    assert!(text.contains("MessageQueued: active"));
+    assert!(text.contains("MessageQueued: first\\u{202e}id"));
+    assert!(text.contains("MessageQueued: second"));
+    assert!(!text.contains('\u{202e}'));
+    assert!(!text.contains("synthetic hidden"));
+    assert!(!text.contains("mock-model"));
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+}
+
+#[test]
+fn queue_history_json_escapes_directional_controls_in_ids() {
+    let directory = PrivateDir::new();
+    let data_directory = user_data_directory(&directory);
+    fs::create_dir_all(&data_directory).unwrap();
+    fs::set_permissions(&data_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let database = data_directory.join("sessions.sqlite3");
+    let mut registry = SessionRegistry::open(&database).unwrap();
+    registry.create("session-1", 10).unwrap();
+    let id = "synthetic-\u{202e}-identifier";
+    registry
+        .enqueue("session-1", message(id, "synthetic text"), 11)
+        .unwrap();
+    drop(registry);
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    let (daemon, socket) = start_daemon(&directory);
+    let mut daemon = DaemonGuard(daemon);
+    wait_for_socket(&mut daemon, &socket);
+    wait_for_daemon_ready(&directory, "session-1");
+    let initial = SessionRegistry::open(&database)
+        .unwrap()
+        .get("session-1")
+        .unwrap();
+    for args in [
+        vec!["queue-history", "session-1"],
+        vec!["queue-history", "session-1", "--pause-outcomes"],
+    ] {
+        let output = run_cli(&directory, &args);
+        assert!(output.status.success());
+        let raw = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(!raw.contains('\u{202e}'));
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["events"][0]["message_id"], id);
+    }
+    for args in [
+        vec!["queue-history", "session-1", "--text"],
+        vec!["queue-history", "session-1", "--pause-outcomes", "--text"],
+    ] {
+        let output = run_cli(&directory, &args);
+        assert!(output.status.success());
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(text.contains("message_queued"));
+        assert!(text.contains("synthetic-\\u{202e}-identifier"));
+        assert!(text.contains("Next sequence:"));
+        assert!(!text.contains('\u{202e}'));
+        assert!(!text.contains("synthetic text"));
+        assert!(!text.contains("mock-model"));
+    }
+    let empty = run_cli(
+        &directory,
+        &["queue-history", "session-1", "--after", "2", "--text"],
+    );
+    assert!(empty.status.success());
+    assert!(
+        std::str::from_utf8(&empty.stdout)
+            .unwrap()
+            .contains("No queue events on this page.")
+    );
+    assert_eq!(
+        SessionRegistry::open(&database)
+            .unwrap()
+            .get("session-1")
+            .unwrap(),
+        initial
+    );
+    let (status, _) = stop_with_signal(&mut daemon, "-TERM");
+    assert!(status.success());
+}
+
+#[test]
 fn should_run_read_only_cli_against_daemon_and_shutdown_on_sigterm() {
     assert_cli_reads_and_stops_daemon("-TERM");
 }
@@ -457,6 +2869,13 @@ fn should_recover_only_interrupted_work_before_serving_real_cli_requests() {
     assert_eq!(normal["queued_count"], 1);
     assert!(!normal["recovery_needs_revalidation"].as_bool().unwrap());
     assert!(!normal["active_work_uncertain"].as_bool().unwrap());
+
+    for (session_id, expected) in [("interrupted", "true"), ("already-paused", "false")] {
+        let output = run_cli(&directory, &["show", session_id]);
+        assert!(output.status.success());
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(text.contains(&format!("Recovery needs revalidation: {expected}")));
+    }
 
     let attention = run_cli(&directory, &["attention", "--json"]);
     assert!(attention.status.success());
@@ -886,7 +3305,11 @@ fn should_require_explicit_path_acknowledgment_and_final_resume_confirmation_ove
             "0",
         ],
     );
-    assert!(after_resume_output.status.success());
+    assert!(
+        after_resume_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after_resume_output.stderr)
+    );
     let after_resume_text = String::from_utf8_lossy(&after_resume_output.stdout);
     let after_resume: serde_json::Value =
         serde_json::from_slice(&after_resume_output.stdout).unwrap();

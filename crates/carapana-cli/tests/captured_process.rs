@@ -95,6 +95,70 @@ fn should_capture_private_binary_tails_and_the_actual_exit_code() {
 }
 
 #[test]
+fn should_reject_protected_output_and_reap_the_real_guardian_group() {
+    let fixture = Fixture::new();
+    let mut supervisor = supervisor();
+    let script = "import os\nopen('group','w').write(str(os.getpgrp()))\nos.write(1,b'-----BEGIN '+b'PRIVATE KEY----- synthetic fixture')\nos.write(2,b'other stream')";
+    let result = supervisor.run_captured_owned_process(
+        "synthetic-session",
+        fixture.spec(script),
+        settings(1024, Duration::from_secs(5)),
+        || false,
+    );
+    assert!(matches!(result, Err(ProcessError::HostProtocol)));
+    assert_group_gone(fixture.group());
+    assert!(supervisor.owned_processes().unwrap().is_empty());
+}
+
+#[test]
+fn should_refuse_marked_process_arguments_before_starting_guardian() {
+    let fixture = Fixture::new();
+    let mut supervisor = supervisor();
+    let script = "open('executed','w').write('unexpected') # -----BEGIN PRIVATE KEY-----";
+    let result = supervisor.run_captured_owned_process(
+        "synthetic-session",
+        fixture.spec(script),
+        settings(1024, Duration::from_secs(5)),
+        || false,
+    );
+    assert!(matches!(result, Err(ProcessError::InvalidProcessSpec)));
+    assert!(!fixture.0.join("executed").exists());
+    assert!(supervisor.owned_processes().unwrap().is_empty());
+}
+
+#[test]
+fn should_refuse_marked_process_owner_before_starting_guardian() {
+    let fixture = Fixture::new();
+    let mut supervisor = supervisor();
+    let script = "open('executed','w').write('synthetic')";
+    let result = supervisor.run_captured_owned_process(
+        "-----BEGIN PRIVATE KEY-----synthetic",
+        fixture.spec(script),
+        settings(1024, Duration::from_secs(5)),
+        || false,
+    );
+    assert!(matches!(result, Err(ProcessError::InvalidSessionId)));
+    assert!(!fixture.0.join("executed").exists());
+    assert!(supervisor.owned_processes().unwrap().is_empty());
+}
+
+#[test]
+fn should_reject_incomplete_private_key_marker_at_the_capture_limit() {
+    let fixture = Fixture::new();
+    let mut supervisor = supervisor();
+    let script = "import os\nopen('group','w').write(str(os.getpgrp()))\nos.write(1,b'-----BEGIN '+b'PRIVATE KEY----- synthetic fixture')";
+    let result = supervisor.run_captured_owned_process(
+        "synthetic-session",
+        fixture.spec(script),
+        ProcessCaptureSettings::new(12, 0, 12, Duration::from_secs(5)).unwrap(),
+        || false,
+    );
+    assert!(matches!(result, Err(ProcessError::HostProtocol)));
+    assert_group_gone(fixture.group());
+    assert!(supervisor.owned_processes().unwrap().is_empty());
+}
+
+#[test]
 fn should_terminate_the_owned_group_when_the_shared_output_budget_is_exhausted() {
     let fixture = Fixture::new();
     let mut supervisor = supervisor();

@@ -97,7 +97,7 @@ impl ProcessSpec {
 }
 
 /// Content-free identity for a process created by this supervisor.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OwnedProcessInfo {
     pub id: String,
     pub session_id: String,
@@ -106,7 +106,18 @@ pub struct OwnedProcessInfo {
     pub shutdown_policy: ProcessShutdownPolicy,
 }
 
-#[derive(Debug)]
+impl fmt::Debug for OwnedProcessInfo {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OwnedProcessInfo")
+            .field("identifiers", &"[redacted]")
+            .field("process_id", &self.process_id)
+            .field("process_group_id", &self.process_group_id)
+            .field("shutdown_policy", &self.shutdown_policy)
+            .finish()
+    }
+}
+
 pub enum ProcessError {
     InvalidSessionId,
     OwnerSessionMissing,
@@ -123,8 +134,16 @@ pub enum ProcessError {
     ResourceCleanupFailed,
     ExecutionApprovalInvalid,
     Io(io::Error),
-    Serialization(serde_json::Error),
     Signal(Errno),
+}
+
+impl fmt::Debug for ProcessError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(_) => formatter.debug_tuple("Io").field(&"[redacted]").finish(),
+            _ => fmt::Display::fmt(self, formatter),
+        }
+    }
 }
 
 impl fmt::Display for ProcessError {
@@ -154,10 +173,7 @@ impl fmt::Display for ProcessError {
             Self::ExecutionApprovalInvalid => {
                 formatter.write_str("sandbox execution approval is no longer valid")
             }
-            Self::Io(error) => write!(formatter, "owned-process I/O failed: {error}"),
-            Self::Serialization(error) => {
-                write!(formatter, "owned-process protocol failed: {error}")
-            }
+            Self::Io(_) => formatter.write_str("owned-process I/O failed"),
             Self::Signal(error) => write!(formatter, "owned-process signal failed: {error}"),
         }
     }
@@ -166,9 +182,8 @@ impl fmt::Display for ProcessError {
 impl Error for ProcessError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Io(error) => Some(error),
-            Self::Serialization(error) => Some(error),
-            Self::InvalidSessionId
+            Self::Io(_)
+            | Self::InvalidSessionId
             | Self::OwnerSessionMissing
             | Self::SessionStorageUnavailable
             | Self::InvalidProcessSpec
@@ -194,8 +209,8 @@ impl From<io::Error> for ProcessError {
 }
 
 impl From<serde_json::Error> for ProcessError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Serialization(error)
+    fn from(_: serde_json::Error) -> Self {
+        Self::HostProtocol
     }
 }
 
@@ -240,12 +255,7 @@ impl ProcessSupervisor {
         session_id: &str,
         spec: ProcessSpec,
     ) -> Result<OwnedProcessInfo, ProcessError> {
-        if session_id.trim().is_empty()
-            || session_id.len() > 256
-            || session_id.chars().any(char::is_control)
-        {
-            return Err(ProcessError::InvalidSessionId);
-        }
+        validate_process_session_id(session_id)?;
         if self.shutdown_started {
             return Err(ProcessError::HostUnavailable);
         }
@@ -530,6 +540,17 @@ impl ProcessSupervisor {
     }
 }
 
+fn validate_process_session_id(session_id: &str) -> Result<(), ProcessError> {
+    if session_id.trim().is_empty()
+        || session_id.len() > 256
+        || session_id.chars().any(char::is_control)
+        || carapana_storage::contains_private_key_pem_marker(session_id.as_bytes())
+    {
+        return Err(ProcessError::InvalidSessionId);
+    }
+    Ok(())
+}
+
 impl Drop for ProcessSupervisor {
     fn drop(&mut self) {
         let _ = self.shutdown();
@@ -576,6 +597,13 @@ enum HostControl {
 fn validate_spec(
     spec: ProcessSpec,
 ) -> Result<(HostStartRequest, ProcessShutdownPolicy), ProcessError> {
+    if process_fields_contain_private_key_marker(
+        spec.executable.as_os_str().as_encoded_bytes(),
+        spec.working_directory.as_os_str().as_encoded_bytes(),
+        &spec.arguments,
+    ) {
+        return Err(ProcessError::InvalidProcessSpec);
+    }
     let executable = spec
         .executable
         .canonicalize()
@@ -598,6 +626,13 @@ fn validate_spec(
         .filter(|path| path.len() <= MAX_PATH_BYTES)
         .ok_or(ProcessError::InvalidProcessSpec)?
         .to_owned();
+    if process_fields_contain_private_key_marker(
+        executable.as_bytes(),
+        working_directory.as_bytes(),
+        &spec.arguments,
+    ) {
+        return Err(ProcessError::InvalidProcessSpec);
+    }
     if spec.arguments.len() > MAX_ARGUMENT_COUNT
         || spec
             .arguments
@@ -625,6 +660,26 @@ fn validate_spec(
         },
         spec.shutdown_policy,
     ))
+}
+
+fn process_fields_contain_private_key_marker(
+    executable: &[u8],
+    working_directory: &[u8],
+    arguments: &[String],
+) -> bool {
+    carapana_storage::contains_private_key_pem_marker(executable)
+        || carapana_storage::contains_private_key_pem_marker(working_directory)
+        || arguments
+            .iter()
+            .any(|argument| carapana_storage::contains_private_key_pem_marker(argument.as_bytes()))
+}
+
+fn host_request_contains_private_key_marker(request: &HostStartRequest) -> bool {
+    process_fields_contain_private_key_marker(
+        request.executable.as_bytes(),
+        request.working_directory.as_bytes(),
+        &request.arguments,
+    )
 }
 
 fn validate_executable(path: &Path) -> Result<(), ProcessError> {
@@ -657,7 +712,8 @@ pub fn run_process_host() -> Result<(), ProcessError> {
     let mut control =
         fs::File::from(rustix::io::fcntl_dupfd_cloexec(io::stdin(), 3).map_err(io::Error::from)?);
     let request = read_frame::<_, HostStartRequest>(&mut control)?;
-    if (request.wait_for_admission && request.capture.is_none())
+    if host_request_contains_private_key_marker(&request)
+        || (request.wait_for_admission && request.capture.is_none())
         || (request.image_launcher && !request.wait_for_admission)
     {
         return Err(ProcessError::HostRejected);
@@ -743,7 +799,8 @@ fn spawn_process_with_input(
     request: &HostStartRequest,
     input: Option<Stdio>,
 ) -> Result<Child, ProcessError> {
-    if request.executable.len() > MAX_PATH_BYTES
+    if host_request_contains_private_key_marker(request)
+        || request.executable.len() > MAX_PATH_BYTES
         || request.working_directory.len() > MAX_PATH_BYTES
         || request.arguments.len() > MAX_ARGUMENT_COUNT
         || request.arguments.iter().map(String::len).sum::<usize>() > MAX_ARGUMENT_BYTES
@@ -845,6 +902,56 @@ mod tests {
     }
 
     #[test]
+    fn owned_process_debug_redacts_identifiers_without_changing_values() {
+        let info = super::OwnedProcessInfo {
+            id: "synthetic-private-process".into(),
+            session_id: "synthetic-private-session".into(),
+            process_id: 42,
+            process_group_id: 43,
+            shutdown_policy: super::ProcessShutdownPolicy::Terminate,
+        };
+        let debug = format!("{info:?}");
+        assert!(!debug.contains("synthetic-private"));
+        assert!(debug.contains("process_id: 42"));
+        assert_eq!(info.session_id, "synthetic-private-session");
+        assert_eq!(info.id, "synthetic-private-process");
+    }
+
+    #[test]
+    fn process_io_diagnostics_do_not_expose_nested_content() {
+        use std::error::Error;
+        let marker = "synthetic-private-diagnostic";
+        let error = ProcessError::Io(std::io::Error::other(marker));
+        assert!(!format!("{error:?}").contains(marker));
+        assert!(!error.to_string().contains(marker));
+        assert!(error.source().is_none());
+        let nested = super::execution_approval::SandboxExecutionError::Process(error);
+        assert!(!format!("{nested:?}").contains(marker));
+        assert!(!nested.to_string().contains(marker));
+        assert!(nested.source().is_none());
+    }
+
+    #[test]
+    fn should_not_reflect_invalid_guardian_frame_variant_in_error_diagnostics() {
+        #[derive(Deserialize)]
+        enum FrameChoice {
+            Allowed,
+        }
+        let marker = "synthetic-private-marker";
+        let payload = format!("\"{marker}\"");
+        let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(payload.as_bytes());
+        let result = read_frame::<_, FrameChoice>(&mut Cursor::new(bytes));
+        let error = match result {
+            Ok(_) => panic!("invalid variant accepted"),
+            Err(error) => error,
+        };
+        assert!(!format!("{error:?}").contains(marker));
+        assert!(!error.to_string().contains(marker));
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
     fn should_round_trip_bounded_internal_frames() {
         let frame = FrameFixture {
             value: "owned process".into(),
@@ -895,6 +1002,45 @@ mod tests {
     }
 
     #[test]
+    fn should_refuse_private_key_markers_before_guardian_and_before_spawn() {
+        let executable = std::env::current_exe().unwrap();
+        let directory = std::env::current_dir().unwrap();
+        for kind in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "] {
+            let marker = format!("-----BEGIN {kind}PRIVATE KEY-----synthetic");
+            assert!(super::process_fields_contain_private_key_marker(
+                marker.as_bytes(),
+                b"/tmp",
+                &[]
+            ));
+            assert!(super::process_fields_contain_private_key_marker(
+                b"/bin/true",
+                marker.as_bytes(),
+                &[]
+            ));
+            assert!(matches!(
+                validate_spec(ProcessSpec::new(
+                    &executable,
+                    vec![marker.clone()],
+                    &directory
+                )),
+                Err(ProcessError::InvalidProcessSpec)
+            ));
+            let (mut request, _) =
+                validate_spec(ProcessSpec::new(&executable, Vec::new(), &directory)).unwrap();
+            request.arguments.push(marker);
+            match super::spawn_process_with_input(&request, None) {
+                Err(ProcessError::InvalidProcessSpec) => {}
+                Ok(mut child) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("marked process unexpectedly spawned");
+                }
+                Err(error) => panic!("unexpected error: {error}"),
+            }
+        }
+    }
+
+    #[test]
     fn should_reject_an_empty_or_control_character_session_owner() {
         let executable = PathBuf::from("/bin/sleep");
         if !executable.exists() {
@@ -911,5 +1057,17 @@ mod tests {
             Err(ProcessError::InvalidSessionId)
         ));
         supervisor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn process_owner_validation_rejects_all_known_markers() {
+        for kind in ["", "ENCRYPTED ", "RSA ", "EC ", "OPENSSH "] {
+            let session_id = format!("-----BEGIN {kind}PRIVATE KEY-----synthetic");
+            assert!(matches!(
+                super::validate_process_session_id(&session_id),
+                Err(ProcessError::InvalidSessionId)
+            ));
+        }
+        assert!(super::validate_process_session_id("ordinary-session").is_ok());
     }
 }

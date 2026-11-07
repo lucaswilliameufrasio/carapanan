@@ -10,13 +10,21 @@ use crate::{Database, MigrationError};
 
 pub(crate) const DATABASE_FILE: &str = "sessions.sqlite3";
 
-#[derive(Debug)]
 pub enum UserDatabaseError {
     MissingHomeDirectory,
     UnsupportedPlatform,
     UnsafePath(PathBuf),
     Io(io::Error),
     Migration(MigrationError),
+}
+
+impl fmt::Debug for UserDatabaseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("UserDatabaseError")
+            .field(&self.to_string())
+            .finish()
+    }
 }
 
 impl fmt::Display for UserDatabaseError {
@@ -28,31 +36,25 @@ impl fmt::Display for UserDatabaseError {
             Self::UnsupportedPlatform => {
                 formatter.write_str("private user database is supported on Linux and macOS")
             }
-            Self::UnsafePath(path) => write!(
-                formatter,
-                "refusing to use a non-private or unexpected database path: {}",
-                path.display()
-            ),
+            Self::UnsafePath(_) => {
+                formatter.write_str("refusing to use a non-private or unexpected database path")
+            }
             Self::Io(error) => write!(
                 formatter,
-                "user database filesystem operation failed: {error}"
+                "user database filesystem operation failed: {:?}",
+                error.kind()
             ),
-            Self::Migration(error) => {
-                write!(formatter, "user database initialization failed: {error}")
+            Self::Migration(MigrationError::UnsupportedSchemaVersion(version)) => {
+                write!(formatter, "unsupported SQLite schema version: {version}")
+            }
+            Self::Migration(MigrationError::Sqlite(_)) => {
+                formatter.write_str("user database SQLite initialization failed")
             }
         }
     }
 }
 
-impl Error for UserDatabaseError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            Self::Migration(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+impl Error for UserDatabaseError {}
 
 impl From<io::Error> for UserDatabaseError {
     fn from(error: io::Error) -> Self {
@@ -264,6 +266,33 @@ mod tests {
     };
 
     struct TestDirectory(PathBuf);
+
+    #[test]
+    fn database_errors_hide_paths_and_nested_io_or_sqlite_messages() {
+        use std::error::Error;
+        let marker = "synthetic-private-path-\u{1b}-\u{202e}";
+        let real_error = super::ensure_private_directory(Path::new(marker)).unwrap_err();
+        assert!(
+            matches!(&real_error, UserDatabaseError::UnsafePath(path) if path == Path::new(marker))
+        );
+        let errors = [
+            real_error,
+            UserDatabaseError::Io(std::io::Error::other(marker)),
+            UserDatabaseError::Migration(crate::MigrationError::Sqlite(
+                rusqlite::Error::InvalidParameterName(marker.into()),
+            )),
+        ];
+        for error in errors {
+            let mut current: Option<&dyn Error> = Some(&error);
+            while let Some(cause) = current {
+                for text in [format!("{cause:?}"), format!("{cause}")] {
+                    assert!(!text.contains("synthetic-private-path"));
+                    assert!(!text.contains('\u{1b}') && !text.contains('\u{202e}'));
+                }
+                current = cause.source();
+            }
+        }
+    }
 
     impl TestDirectory {
         fn new() -> Self {

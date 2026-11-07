@@ -148,6 +148,20 @@ Códigos ilustrativos: `0` conclusão, `2` pausa/erro, `3` validação incomplet
 
 ### CLI/TUI real do daemon (Delivery 2, Unix)
 
+Para consultar a referência local de testes sem daemon ou execução de comandos:
+
+```sh
+carapanan skills list
+carapanan skills show testing
+carapanan skills show maintainability
+carapanan skills match --topic integration --topic smoke
+```
+
+Ela é uma referência manual, não é carregada automaticamente no contexto do agente e não executa
+checks nem concede autorização. O matcher manual reconhece apenas tópicos exatos de teste e
+maintainability fornecidos pelo operador; não interpreta tarefas ou lê arquivos. Matcher automático e demais skills do plano
+ainda não estão implementados.
+
 O binário `carapanan` é separado do protótipo `carapana-prototype`. Inicie o daemon
 explicitamente em um terminal:
 

@@ -10,7 +10,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -167,6 +167,12 @@ pub struct ProposalApproval<'proposal, P: ApprovalSubject> {
     state: CommandApprovalState,
     expires_at: u64,
     revoked: Arc<AtomicBool>,
+    clock: Arc<ApprovalClock>,
+}
+
+struct ApprovalClock {
+    expired: AtomicBool,
+    observed_time: AtomicU64,
 }
 
 impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
@@ -185,6 +191,10 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
             state: CommandApprovalState::Pending,
             expires_at,
             revoked: Arc::new(AtomicBool::new(false)),
+            clock: Arc::new(ApprovalClock {
+                expired: AtomicBool::new(false),
+                observed_time: AtomicU64::new(now),
+            }),
         })
     }
 
@@ -212,6 +222,7 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
             proposal: self.proposal,
             expires_at: self.expires_at,
             revoked: Arc::clone(&self.revoked),
+            clock: Arc::clone(&self.clock),
         })
     }
 
@@ -249,13 +260,26 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
         if !Arc::ptr_eq(&self.id.0, &id.0) {
             return Err(CommandApprovalError::WrongRequest);
         }
-        if self.revoked.load(Ordering::Acquire) && self.state == CommandApprovalState::Invalidated {
+        if self.revoked.load(Ordering::Acquire)
+            && matches!(
+                self.state,
+                CommandApprovalState::Pending | CommandApprovalState::Invalidated
+            )
+        {
             return Err(CommandApprovalError::Invalidated);
         }
         if self.state != CommandApprovalState::Pending {
             return Err(CommandApprovalError::NotPending);
         }
-        validate_scope(self.proposal, self.expires_at, workspace, task, now)
+        validate_scope(
+            self.proposal,
+            self.expires_at,
+            &self.clock,
+            &self.revoked,
+            workspace,
+            task,
+            now,
+        )
     }
 }
 
@@ -279,6 +303,7 @@ pub struct ApprovedProposal<'proposal, P: ApprovalSubject> {
     proposal: &'proposal P,
     expires_at: u64,
     revoked: Arc<AtomicBool>,
+    clock: Arc<ApprovalClock>,
 }
 
 impl<P: ApprovalSubject> ApprovedProposal<'_, P> {
@@ -295,13 +320,23 @@ impl<P: ApprovalSubject> ApprovedProposal<'_, P> {
         if self.revoked.load(Ordering::Acquire) {
             return Err(CommandApprovalError::Invalidated);
         }
-        validate_scope(self.proposal, self.expires_at, workspace, task, now)
+        validate_scope(
+            self.proposal,
+            self.expires_at,
+            &self.clock,
+            &self.revoked,
+            workspace,
+            task,
+            now,
+        )
     }
 }
 
 fn validate_scope(
     proposal: &impl ApprovalSubject,
     expires_at: u64,
+    clock: &ApprovalClock,
+    revoked: &AtomicBool,
     workspace: &WorkspaceId,
     task: &TaskId,
     now: u64,
@@ -312,8 +347,13 @@ fn validate_scope(
     if task != proposal.task() {
         return Err(CommandApprovalError::WrongTask);
     }
-    if now >= expires_at {
+    if clock.expired.load(Ordering::Acquire) || now >= expires_at {
+        clock.expired.store(true, Ordering::Release);
         return Err(CommandApprovalError::Expired);
+    }
+    if clock.observed_time.fetch_max(now, Ordering::AcqRel) > now {
+        revoked.store(true, Ordering::Release);
+        return Err(CommandApprovalError::Invalidated);
     }
     Ok(())
 }
@@ -359,6 +399,81 @@ mod tests {
         assert_eq!(
             approved.validate_for_effect(proposal.workspace(), proposal.task(), 20),
             Err(CommandApprovalError::Expired)
+        );
+    }
+
+    #[test]
+    fn should_never_reactivate_an_expired_approval_when_clock_regresses() {
+        let proposal = proposal("synthetic");
+        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let token = request
+            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .unwrap();
+        assert_eq!(
+            token.validate_for_effect(proposal.workspace(), proposal.task(), 20),
+            Err(CommandApprovalError::Expired)
+        );
+        assert!(
+            token
+                .validate_for_effect(proposal.workspace(), proposal.task(), 12)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn should_revoke_approval_when_effect_clock_regresses_before_expiry() {
+        let proposal = proposal("synthetic");
+        let mut request = CommandApproval::new(&proposal, 30, 10).unwrap();
+        let token = request
+            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 15)
+            .unwrap();
+        assert!(
+            token
+                .validate_for_effect(proposal.workspace(), proposal.task(), 20)
+                .is_ok()
+        );
+        assert!(
+            token
+                .validate_for_effect(proposal.workspace(), proposal.task(), 19)
+                .is_err()
+        );
+        assert!(
+            token
+                .validate_for_effect(proposal.workspace(), proposal.task(), 21)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn should_not_approve_when_decision_clock_precedes_request_creation() {
+        let proposal = proposal("synthetic");
+        let mut request = CommandApproval::new(&proposal, 30, 10).unwrap();
+        let id = request.id();
+        assert!(
+            request
+                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 9)
+                .is_err()
+        );
+        assert!(
+            request
+                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 11)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn should_never_approve_a_pending_request_after_observed_expiry() {
+        let proposal = proposal("synthetic");
+        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let id = request.id();
+        assert!(matches!(
+            request.approve_by_operator(&id, proposal.workspace(), proposal.task(), 20),
+            Err(CommandApprovalError::Expired)
+        ));
+        assert!(
+            request
+                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 12)
+                .is_err()
         );
     }
 

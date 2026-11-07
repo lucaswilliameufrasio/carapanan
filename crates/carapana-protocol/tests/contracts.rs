@@ -1,6 +1,142 @@
 use carapana_protocol::*;
 
 #[test]
+fn profile_debug_is_redacted_without_changing_wire_contract() {
+    let profile = Profile {
+        id: "synthetic-id-sensitive".into(),
+        name: "synthetic-name-sensitive".into(),
+        work: WorkMode::Execute,
+        autonomy: Autonomy::Ask,
+        provider: "synthetic-provider-sensitive".into(),
+        model: "synthetic-model-sensitive".into(),
+        variant: "synthetic-variant-sensitive".into(),
+    };
+    let debug = format!("{profile:?}");
+    assert_eq!(debug, "Profile { fields: [redacted] }");
+    assert!(!debug.contains("synthetic"));
+    let wire = serde_json::to_value(&profile).unwrap();
+    assert_eq!(wire["name"], "synthetic-name-sensitive");
+    assert_eq!(serde_json::from_value::<Profile>(wire).unwrap(), profile);
+}
+
+#[test]
+fn selection_debug_is_redacted_without_changing_wire_contract() {
+    let selection = Selection {
+        profile: "synthetic-profile-sensitive".into(),
+        work: WorkMode::Execute,
+        autonomy: Autonomy::Ask,
+        provider: "synthetic-provider-sensitive".into(),
+        model: "synthetic-model-sensitive".into(),
+        variant: "synthetic-variant-sensitive".into(),
+    };
+    let debug = format!("{selection:?}");
+    assert_eq!(debug, "Selection { fields: [redacted] }");
+    assert!(!debug.contains("synthetic"));
+    let wire = serde_json::to_value(&selection).unwrap();
+    assert_eq!(wire["model"], "synthetic-model-sensitive");
+    assert_eq!(serde_json::from_value::<Selection>(wire).unwrap(), selection);
+}
+
+#[test]
+fn pause_outcome_feed_has_opt_in_wire_contract() {
+    let request = Envelope::new(DaemonRequest::EventsAfterWithPauseOutcomes { after_sequence: 3 });
+    let request_json = serde_json::to_value(&request).unwrap();
+    assert_eq!(request_json["protocol"], 3);
+    assert_eq!(
+        request_json["payload"]["type"],
+        "events_after_with_pause_outcomes"
+    );
+    let response = Envelope::new(DaemonResponse::PauseOutcomeEvents {
+        batch: Box::new(PauseOutcomeEventBatch {
+            events: vec![PauseOutcomeEventRecord {
+                sequence: 4,
+                occurred_at_ms: 10,
+                event: PauseOutcomeEvent::PausedForOutcome {
+                    message_id: "synthetic".into(),
+                    outcome: Outcome::ValidationIncomplete,
+                },
+            }],
+            next_sequence: 4,
+            has_more: false,
+        }),
+    });
+    let json = serde_json::to_value(&response).unwrap();
+    let event = &json["payload"]["batch"]["events"][0]["event"];
+    assert_eq!(event["type"], "paused_for_outcome");
+    assert_eq!(event["message_id"], "synthetic");
+    assert_eq!(event["outcome"], "validation_incomplete");
+    let decoded: Envelope<DaemonResponse> = serde_json::from_value(json).unwrap();
+    assert_eq!(decoded, response);
+}
+
+#[test]
+fn pause_reason_query_is_opt_in_and_existing_v3_pause_wire_is_unchanged() {
+    let old = Envelope::new(DaemonResponse::Events {
+        batch: Box::new(SessionEventBatch {
+            events: vec![SessionEventRecord {
+                sequence: 1,
+                occurred_at_ms: 1,
+                event: DaemonSessionEvent::Paused,
+            }],
+            next_sequence: 1,
+            has_more: false,
+        }),
+    });
+    let wire = serde_json::to_value(&old).unwrap();
+    assert_eq!(wire["protocol"], 3);
+    assert_eq!(
+        wire["payload"]["batch"]["events"][0]["event"]["type"],
+        "paused"
+    );
+    assert!(
+        wire["payload"]["batch"]["events"][0]["event"]
+            .get("reason")
+            .is_none()
+    );
+    let response = Envelope::new(DaemonResponse::PauseReason {
+        event_sequence: 1,
+        reason: None,
+    });
+    let wire = serde_json::to_value(response).unwrap();
+    assert!(wire["payload"].get("reason").is_none());
+}
+
+#[test]
+fn should_redact_ipc_debug_without_changing_the_wire_contract() {
+    let marker = "synthetic-private-marker";
+    let selection = Selection {
+        profile: marker.into(),
+        work: WorkMode::Execute,
+        autonomy: Autonomy::Ask,
+        provider: marker.into(),
+        model: marker.into(),
+        variant: marker.into(),
+    };
+    let message = QueuedMessage {
+        id: marker.into(),
+        text: marker.into(),
+        origin: marker.into(),
+        selection: selection.clone(),
+    };
+    let request = Envelope::new(DaemonRequest::EnqueueMessage {
+        session_id: marker.into(),
+        text: marker.into(),
+        selection,
+        origin: MessageOrigin::Cli,
+    });
+    for debug in [format!("{message:?}"), format!("{request:#?}")] {
+        assert!(!debug.contains(marker));
+        assert!(debug.contains("[redacted]"));
+    }
+    let wire = serde_json::to_string(&request).unwrap();
+    assert!(wire.contains(marker));
+    assert_eq!(
+        serde_json::from_str::<Envelope<DaemonRequest>>(&wire).unwrap(),
+        request
+    );
+}
+
+#[test]
 fn should_round_trip_captured_messages_without_permissions_or_secret_fields() {
     let selection = Selection {
         profile: "ask".into(),

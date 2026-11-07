@@ -557,13 +557,19 @@ desativados.
   conservar o mapeamento da conta e exigir novo sign-in; erros transitórios preservam as credenciais.
 - Descoberta de modelos usa o catálogo da conta (`GET /v1/models`, somente itens `visibility=list`).
   Inferência usa apenas `POST /v1/responses`, `store:false`, `stream:true`, sem redirecionamentos;
-  só `response.completed` confirma sucesso. O stream observa cancelamento e não reenvia inferência
+  só `response.completed` com `response.status=completed` confirma sucesso; status ausente ou outro
+  é erro fechado. Deltas anteriores permanecem provisórios e não devem ser promovidos a resultado
+  concluído sem evento válido. O stream observa cancelamento e não reenvia inferência
   automaticamente. `retry_after`, status, códigos, parâmetro, request ID e a forma do erro remoto são
   preservados sem expor corpo bruto.
 - O primeiro smoke test real usa apenas um prompt fixo sintético, sem contexto de sessão/workspace.
   A CLI exige `--confirm-remote` antes de enviar esse prompt. O envio de contexto real depende de
   consentimento explícito por provider conforme PD-10. O login oficial e a autorização de escopos no
   navegador não conectam a fila nem iniciam execução.
+- No smoke CLI, deltas remotos não são exibidos progressivamente: a resposta fica limitada a 1 KiB e
+  só a frase sintética fixa é impressa após o stream terminar com sucesso e corresponder ao esperado.
+  Conteúdo diferente, tool call ou erro falham sem eco do payload. Essa medida é específica ao
+  smoke e não protege o streaming geral nem substitui a política de conteúdo/segredos do produto.
 - Nenhuma tool será enviada ou executada nesta fase. `ToolCallRequested` permanece saída inerte; não
   ligar provider ao daemon, fila, tarefas, subprocessos ou modo autônomo.
 - Testes usam cliente de produção contra servidor HTTP local falso; testes normais nunca acessam
@@ -868,6 +874,18 @@ desativados.
   exata; repetição/negação não produz outro token. Invalidar o pedido revoga inclusive token já emitido.
   Descartar o controlador do pedido também revoga tokens; o futuro chamador deve mantê-lo vivo enquanto
   a aprovação puder ser usada. Nenhum token pode autorizar algo depois do descarte silencioso da revisão.
+- Após uma validação de escopo observar o prazo vencido, request e token compartilham a expiração
+  irreversível: leitura posterior de tempo menor não restaura a aprovação. O controlador continua
+  responsável por fornecer relógio monotônico confiável; a marca é defesa adicional, não autenticação
+  da origem nem sincronização transacional com efeitos concorrentes.
+- Leituras de tempo anteriores ao maior instante válido já observado invalidam permanentemente a
+  aprovação, mesmo antes do vencimento. Leituras iguais são permitidas. Chamadas concorrentes cujo
+  tempo foi capturado antes, mas validado fora de ordem, também podem falhar fechadas e exigem nova
+  revisão; o timestamp deve ser obtido no controlador confiável imediatamente antes da validação.
+- Como defesa adicional, o transporte Unix local deve conferir o UID efetivo do peer em ambos os
+  sentidos antes de trocar requests: `SO_PEERCRED` no Linux e `getpeereid` no macOS, recusando erro
+  ou divergência. UID igual não identifica o operador, não separa processos do mesmo usuário e não
+  autoriza approvals. Sem autenticação de origem humana e demais gates, tools permanecem inertes.
 - Esse contrato inicial representa somente aprovação de uso único, não permissão persistente nem
   elevação de autonomia. Tokens nunca são salvos/recriados após restart. A UI/IPC futura precisará mapear
   sua identidade externa a esta solicitação sem tratar dados do modelo como decisão do operador.
