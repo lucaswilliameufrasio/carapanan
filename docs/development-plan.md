@@ -13,6 +13,16 @@
 
 ## Decisões complementares obrigatórias
 
+**Levantamento de reúso (26/11/2026, sem decisão de integração):** entre os
+projetos públicos do operador, o [CodeRelay](https://github.com/lucaswilliameufrasio/remote-code)
+documenta pareamento, inbox de permissões e diff por turno para a API do OpenCode;
+o [ai-usage-tracker](https://github.com/lucaswilliameufrasio/ai-usage-tracker)
+documenta leitura de cotas locais de Claude, Codex e Antigravity, não execução de prompts.
+[Cururu](https://github.com/lucaswilliameufrasio/cururu) e
+[git-mcp](https://github.com/lucaswilliameufrasio/git-mcp) são candidatos externos
+para revisão e inspeção Git. Triagem por documentação pública; compatibilidade com
+o daemon, aprovação de ações e operação em dispositivo não foram testadas.
+
 Ler este plano junto de [Decisões de produto e comportamento](product-decisions.md),
 que registra a revisão aprovada de perfis, fila, autonomia, segurança, recovery, memória
 e critérios de dogfooding. Suas regras específicas prevalecem sobre exemplos anteriores
@@ -5420,6 +5430,32 @@ Implementar:
 
 Pareamento aplica defaults restritos do celular, fila compartilhada sem device dono,
 origem de mensagens e bloqueio de ações offline até snapshot atualizado, conforme PD-13.
+
+### Jornada proposta: conectar o CodeRelay ao Carapanã
+
+O objetivo é sair de uma sessão aberta no computador e encontrá-la no celular
+sem copiar URL, porta, senha ou ID da sessão. O CodeRelay (`remote-code`) é
+um cliente candidato; sua experiência atual com OpenCode é ponto de partida,
+não especificação da interface do Carapanã.
+
+- **Primeira conexão:** na sessão, o operador escolhe “Conectar celular”. O
+  computador apresenta um QR temporário e uma alternativa sem câmera. O app
+  identifica a máquina e as permissões solicitadas antes de confirmar o vínculo
+  e abrir a mesma sessão. Parear não aprova ações pendentes.
+- **Uso recorrente:** ao reabrir o app, o operador reconhece a máquina já
+  pareada e reencontra a sessão sem repetir o cadastro. Após perda de rede,
+  o app distingue a última informação conhecida do estado atual e só habilita
+  ações depois de sincronizar.
+- **Quando não conecta:** distinguir convite expirado, máquina inacessível e
+  dispositivo revogado. Oferecer a ação correspondente: gerar outro convite,
+  verificar a conexão com a máquina ou solicitar novo pareamento.
+
+Validar a jornada proposta em Android e iOS: partir de uma instalação sem
+máquinas, chegar à sessão correta, fechar e reabrir o app e interromper e
+restabelecer a rede com uma solicitação pendente. Se ela já tiver sido resolvida
+no computador, o celular deve mostrar o resultado sem pedir uma segunda decisão.
+O teste depende do daemon real; telas simuladas não comprovam o fluxo. Não é
+pré-requisito do primeiro uso pelo terminal nem substitui a PWA do Delivery 11.
 
 ---
 
