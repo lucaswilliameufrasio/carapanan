@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-03, revisão 13.
+- **Atualizado:** 2026-12-03, revisão 14.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2441,13 +2441,19 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   já gravado na fila. Sem catálogo resolvido, a resposta é `provider_unavailable` e nenhum pedido
   é montado. Com catálogo de teste, `decide_queued_turn` monta o pedido e o descarta. A resposta
   não contém o texto. Reiniciar o daemon pelo mesmo banco pede a permissão de novo. Enfileirar
-  um bloco de chave privada PGP continua recusado. A TUI ainda não tem essa confirmação. Nada foi
+  um   bloco de chave privada PGP continua recusado. Nada foi
   enviado a um provider. Teste `queued_turn_requires_share_consent_and_drops_a_resolved_request`
   passou com `TMPDIR=/var/tmp`.
-- **Próxima ação:** colocar a mesma confirmação na TUI e só então ligar um catálogo real ao
-  assessor, ainda sem enviar contexto de workspace. Manter tool call como dado. Ausência de
-  marcador não torna o conteúdo seguro. A validação do Mac e os workloads representativos seguem
-  com os responsáveis já indicados. Manter este arquivo porque o plano amplo continua parcial.
+- **Verificado na TUI — confirmação de compartilhamento, 2026-12-03:** na sessão
+  aberta, `s` abre um cartão com o provider da mensagem ativa ou da primeira da fila e espera `y`.
+  `S` esquece essa permissão, também depois de `y`. Cancelar com `n` não grava nada. O cartão e o
+  aviso não mostram o texto da mensagem. Sem catálogo, o assessor responde `provider_unavailable`
+  depois do `y` e volta a `needs_confirmation` depois de revogar. Nada foi enviado. Teste
+  `tui_provider_share_waits_for_confirmation_and_sends_nothing` passou com `TMPDIR=/var/tmp`.
+- **Próxima ação:** ligar um catálogo real ao assessor, ainda sem enviar contexto de workspace.
+  Manter tool call como dado. Ausência de marcador não torna o conteúdo seguro. A validação do Mac
+  e os workloads representativos seguem com os responsáveis já indicados. Manter este arquivo
+  porque o plano amplo continua parcial.
 
 Remover este registro somente quando o escopo acima estiver concluído e o resultado, evidências,
 decisões e limitações estiverem preservados nos documentos permanentes; não ao terminar uma fatia.

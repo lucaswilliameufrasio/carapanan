@@ -346,6 +346,11 @@ enum DialogState {
         input: String,
         draft: QueueDraft,
     },
+    ConfirmProviderShare {
+        session_id: String,
+        provider: String,
+        revoke: bool,
+    },
 }
 
 impl std::fmt::Debug for DialogState {
@@ -365,6 +370,7 @@ impl std::fmt::Debug for DialogState {
             Self::CreateUncertain { .. } => "CreateUncertain",
             Self::QueueMessage { .. } => "QueueMessage",
             Self::ConfirmQueueDraftDiscard { .. } => "ConfirmQueueDraftDiscard",
+            Self::ConfirmProviderShare { .. } => "ConfirmProviderShare",
         };
         write!(formatter, "{name} {{ fields: [redacted] }}")
     }
@@ -871,6 +877,97 @@ impl App {
             Err(error) => {
                 self.pause_reason = PauseReasonView::Stale;
                 self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn begin_provider_share(&mut self, revoke: bool) {
+        let Some(snapshot) = self.detail.as_ref() else {
+            return;
+        };
+        let provider = snapshot
+            .active_message
+            .as_ref()
+            .or(snapshot.queued_messages.first())
+            .map(|message| message.selection.provider.clone());
+        let Some(provider) = provider else {
+            self.error =
+                Some("queue a message before choosing a provider; nothing was sent".into());
+            return;
+        };
+        if carapana_storage::contains_private_key_pem_marker(provider.as_bytes()) {
+            self.error = Some("provider id contains protected content; nothing was sent".into());
+            return;
+        }
+        let session_id = snapshot.session_id.clone();
+        self.error = None;
+        self.dialog = DialogState::ConfirmProviderShare {
+            session_id,
+            provider,
+            revoke,
+        };
+    }
+
+    fn submit_provider_share(&mut self, session_id: String, provider: String, revoke: bool) {
+        let (task, action) = if revoke {
+            ("share-revoke", "revoke-provider-share")
+        } else {
+            ("share-confirm", "confirm-provider-share")
+        };
+        let response = match self.with_operator(&session_id, task, action, &provider, |app| {
+            let request = if revoke {
+                DaemonRequest::RevokeProviderShare {
+                    session_id: session_id.clone(),
+                    provider: provider.clone(),
+                }
+            } else {
+                DaemonRequest::ConfirmProviderShare {
+                    session_id: session_id.clone(),
+                    provider: provider.clone(),
+                }
+            };
+            ipc_request(&app.socket_path, Envelope::new(request))
+        }) {
+            Ok(response) => response,
+            Err(_) => {
+                self.dialog = DialogState::ConfirmProviderShare {
+                    session_id,
+                    provider,
+                    revoke,
+                };
+                self.error =
+                    Some("local control rejected this confirmation; nothing was sent".into());
+                return;
+            }
+        };
+        match response.map(|response| response.payload) {
+            Ok(DaemonResponse::ProviderShareUpdated {
+                session_id: returned_id,
+            }) if returned_id == session_id => {
+                self.error = None;
+                self.notice = Some(if revoke {
+                    format!(
+                        "Session {} will ask again before sharing context with {}. Nothing was sent.",
+                        super::terminal_field(&returned_id),
+                        super::terminal_field(&provider)
+                    )
+                } else {
+                    format!(
+                        "Session {} may share later context with {}. Nothing was sent.",
+                        super::terminal_field(&returned_id),
+                        super::terminal_field(&provider)
+                    )
+                });
+            }
+            Ok(DaemonResponse::Error { code }) => {
+                self.error = Some(format!(
+                    "provider share was not recorded: {code:?}; nothing was sent"
+                ));
+            }
+            Ok(_) | Err(_) => {
+                self.error = Some(
+                    "provider share outcome may be uncertain; nothing further was sent".into(),
+                );
             }
         }
     }
@@ -1786,6 +1883,21 @@ impl App {
 
         let dialog = std::mem::replace(&mut self.dialog, DialogState::None);
         match dialog {
+            DialogState::ConfirmProviderShare {
+                session_id,
+                provider,
+                revoke,
+            } => match key.code {
+                KeyCode::Char('y') => self.submit_provider_share(session_id, provider, revoke),
+                KeyCode::Char('n') | KeyCode::Esc => self.error = None,
+                _ => {
+                    self.dialog = DialogState::ConfirmProviderShare {
+                        session_id,
+                        provider,
+                        revoke,
+                    };
+                }
+            },
             DialogState::SelectQueueEdit {
                 session_id,
                 expected_sequence,
@@ -3468,6 +3580,18 @@ impl App {
                 self.hibernate_selected();
                 false
             }
+            KeyCode::Char('s')
+                if self.detail.is_some() && !self.event_mode && self.workspace_review.is_none() =>
+            {
+                self.begin_provider_share(false);
+                false
+            }
+            KeyCode::Char('S')
+                if self.detail.is_some() && !self.event_mode && self.workspace_review.is_none() =>
+            {
+                self.begin_provider_share(true);
+                false
+            }
             KeyCode::Char('w') if self.detail.is_some() && !self.event_mode => {
                 self.wake_selected();
                 false
@@ -3903,7 +4027,7 @@ fn draw(frame: &mut Frame<'_>, app: &App) {
     } else if app.event_mode {
         "↑/↓ scroll · n next page · r reload · Esc details · q quit"
     } else if app.detail.is_some() {
-        "↑/↓ · m queue · d remove · o reorder · r refresh · h sleep · w wake · v review · a ack · R resume · e events · i edit · Esc back · q quit"
+        "↑/↓ · m queue · d remove · o reorder · r refresh · h sleep · w wake · v review · a ack · R resume · e events · i edit · Esc back · q quit · s/S share"
     } else {
         "↑/↓ select · Enter inspect · p queue pages · c create · r refresh · q quit"
     };
@@ -3942,6 +4066,23 @@ fn draw_dialog(frame: &mut Frame<'_>, dialog: &DialogState, error: Option<&str>)
             "Discard draft?",
             vec![Line::from("y discard · n/Esc keep editing")],
         ),
+        DialogState::ConfirmProviderShare {
+            provider, revoke, ..
+        } => {
+            let verb = if *revoke {
+                "Forget the allowance to share later context with"
+            } else {
+                "Allow later context to be shared with"
+            };
+            (
+                "Provider share",
+                vec![
+                    Line::from(format!("{verb} {}?", safe_tui_text(provider))),
+                    Line::from("This session only. Nothing is sent."),
+                    Line::from("y confirm · n/Esc cancel"),
+                ],
+            )
+        }
         DialogState::CreateUncertain { phase, .. } => (
             "Session creation uncertain",
             vec![Line::from(match phase {
@@ -4494,7 +4635,8 @@ fn detail_lines(
         | DialogState::SelectQueueEdit { .. }
         | DialogState::QueueEdit { .. }
         | DialogState::ConfirmQueueDraftDiscard { .. }
-        | DialogState::QueueMessage { .. } => {}
+        | DialogState::QueueMessage { .. }
+        | DialogState::ConfirmProviderShare { .. } => {}
         DialogState::AcknowledgePath { path, status, .. } => {
             lines.push(Line::from(""));
             lines.push(Line::styled(
@@ -10137,6 +10279,116 @@ mod tests {
         shutdown.store(true, Ordering::Release);
         server_thread.join().unwrap();
         assert!(!socket_path.exists());
+    }
+
+    #[test]
+    fn tui_provider_share_waits_for_confirmation_and_sends_nothing() {
+        use carapana_daemon::ipc_request;
+        use carapana_protocol::{DaemonRequest, DaemonResponse, Envelope, QueuedTurnStatus};
+
+        let directory = PrivateDir::new();
+        let database_path = directory.0.join("sessions.sqlite3");
+        let mut registry = SessionRegistry::open(&database_path).unwrap();
+        registry.create("session-1", 10).unwrap();
+        registry
+            .enqueue("session-1", message_with_id("queued-1"), 11)
+            .unwrap();
+        drop(registry);
+
+        let mut runtime = DaemonRuntime::open(&database_path, 20).unwrap();
+        let socket_path = directory.0.join("daemon.sock");
+        let server = IpcServer::bind(&socket_path).unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server_shutdown = Arc::clone(&shutdown);
+        let server_thread = thread::spawn(move || {
+            server
+                .serve_until(&mut runtime, server_shutdown.as_ref())
+                .unwrap();
+        });
+
+        let mut app = App::new(&socket_path);
+        app.refresh();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        assert!(matches!(
+            &app.dialog,
+            super::DialogState::ConfirmProviderShare {
+                provider,
+                revoke: false,
+                ..
+            } if provider == "mock"
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| super::draw(frame, &app)).unwrap();
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(!rendered.contains("preserve this queued item"));
+        assert!(rendered.contains("mock"));
+        assert!(rendered.contains("Nothing is sent"));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert_eq!(app.dialog, super::DialogState::None);
+        let declined = ipc_request(
+            &socket_path,
+            Envelope::new(DaemonRequest::AssessQueuedTurn {
+                session_id: "session-1".into(),
+                message_id: "queued-1".into(),
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            declined.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::NeedsConfirmation,
+            }
+        ));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert_eq!(app.dialog, super::DialogState::None);
+        let notice = app.notice.as_deref().unwrap();
+        assert!(notice.contains("Nothing was sent."));
+        assert!(!notice.contains("preserve this queued item"));
+        let allowed = ipc_request(
+            &socket_path,
+            Envelope::new(DaemonRequest::AssessQueuedTurn {
+                session_id: "session-1".into(),
+                message_id: "queued-1".into(),
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            allowed.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::ProviderUnavailable,
+            }
+        ));
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        let revoked = ipc_request(
+            &socket_path,
+            Envelope::new(DaemonRequest::AssessQueuedTurn {
+                session_id: "session-1".into(),
+                message_id: "queued-1".into(),
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            revoked.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::NeedsConfirmation,
+            }
+        ));
+
+        shutdown.store(true, Ordering::Release);
+        server_thread.join().unwrap();
     }
 
     #[test]
