@@ -10,6 +10,7 @@ pub mod context_compaction;
 pub mod doom_loop;
 pub mod intervention;
 pub mod provider;
+pub mod provider_turn;
 pub mod queue;
 pub mod session;
 pub mod tracing;

@@ -712,6 +712,7 @@ fn reviewed_proposal<'store>(
 
 #[test]
 fn should_enforce_the_exact_approved_image_snapshot_and_output_budget() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -735,10 +736,11 @@ fn should_enforce_the_exact_approved_image_snapshot_and_output_budget() {
         Path::new("/runtime/bin/program")
     );
     assert_eq!(proposal.limits().capture().max_capture_bytes(), 8);
-    let mut request = proposal.request_approval(100, 10).unwrap();
-    let other_request = proposal.request_approval(100, 10).unwrap();
+    let mut request = proposal.request_approval(&operator, 100, 10).unwrap();
+    let other_request = proposal.request_approval(&operator, 100, 10).unwrap();
     assert!(matches!(
         request.approve_by_operator(
+            &operator,
             &other_request.id(),
             proposal.workspace(),
             proposal.task(),
@@ -748,7 +750,13 @@ fn should_enforce_the_exact_approved_image_snapshot_and_output_budget() {
     ));
     drop(other_request);
     let token = request
-        .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            proposal.workspace(),
+            proposal.task(),
+            11,
+        )
         .unwrap();
     fs::write(fixture.0.join("input.txt"), b"external source edit\n").unwrap();
     let source = fixture.metadata();
@@ -783,7 +791,13 @@ fn should_enforce_the_exact_approved_image_snapshot_and_output_budget() {
     group.verify_empty().unwrap();
     group.release().unwrap();
     assert!(matches!(
-        request.approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 12),
+        request.approve_by_operator(
+            &operator,
+            &request.id(),
+            proposal.workspace(),
+            proposal.task(),
+            12
+        ),
         Err(CommandApprovalError::NotPending)
     ));
     drop(request);
@@ -794,6 +808,7 @@ fn should_enforce_the_exact_approved_image_snapshot_and_output_budget() {
 
 #[test]
 fn should_reject_stale_scope_staging_and_limits_without_admitting_a_guardian() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -811,12 +826,12 @@ fn should_reject_stale_scope_staging_and_limits_without_admitting_a_guardian() {
                 .unwrap();
         let (proposal, staging) =
             reviewed_proposal(&fixture, &mut store, "/usr/bin/true", Vec::new(), capture);
-        let mut request = Some(proposal.request_approval(100, 10).unwrap());
+        let mut request = Some(proposal.request_approval(&operator, 100, 10).unwrap());
         let id = request.as_ref().unwrap().id();
         let token = request
             .as_mut()
             .unwrap()
-            .approve_by_operator(&id, proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 11)
             .unwrap();
         if case == 1 {
             request.as_mut().unwrap().invalidate();
@@ -897,6 +912,7 @@ fn should_reject_stale_scope_staging_and_limits_without_admitting_a_guardian() {
 
 #[test]
 fn should_revoke_an_approved_image_after_observing_the_target_running() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -920,9 +936,15 @@ fn should_revoke_an_approved_image_after_observing_the_target_running() {
         vec![argument.clone().into()],
         capture,
     );
-    let mut request = proposal.request_approval(100, 10).unwrap();
+    let mut request = proposal.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            proposal.workspace(),
+            proposal.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(proposal.limits().resources()).unwrap();
     let source = fixture.metadata();
@@ -961,6 +983,7 @@ fn should_revoke_an_approved_image_after_observing_the_target_running() {
 
 #[test]
 fn should_recheck_approval_expiry_after_ready_but_before_admission() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -972,9 +995,15 @@ fn should_recheck_approval_expiry_after_ready_but_before_admission() {
             .unwrap();
     let (proposal, _) =
         reviewed_proposal(&fixture, &mut store, "/usr/bin/true", Vec::new(), capture);
-    let mut request = proposal.request_approval(100, 10).unwrap();
+    let mut request = proposal.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            proposal.workspace(),
+            proposal.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(proposal.limits().resources()).unwrap();
     let source = fixture.metadata();
@@ -1480,6 +1509,7 @@ fn should_prepare_queued_images_only_on_their_current_fair_turn() {
 
 #[test]
 fn should_keep_admission_through_review_execution_and_payload_release() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -1521,9 +1551,15 @@ fn should_keep_admission_through_review_execution_and_payload_release() {
         ))
     ));
     assert_eq!(prepared.program(), Path::new("/runtime/bin/program"));
-    let mut request = prepared.request_approval(100, 10).unwrap();
+    let mut request = prepared.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), prepared.workspace(), prepared.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            prepared.workspace(),
+            prepared.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(prepared.limits().resources()).unwrap();
     let output = carapana_daemon::ProcessSupervisor::new(env!("CARGO_BIN_EXE_carapanan"))
@@ -1563,6 +1599,7 @@ fn should_keep_admission_through_review_execution_and_payload_release() {
 
 #[test]
 fn should_quarantine_admission_instead_of_releasing_after_a_process_error() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -1593,9 +1630,15 @@ fn should_quarantine_admission_instead_of_releasing_after_a_process_error() {
     fs::write(&bad_host, b"synthetic non-executable format\n").unwrap();
     fs::set_permissions(&bad_host, fs::Permissions::from_mode(0o700)).unwrap();
     let mut supervisor = carapana_daemon::ProcessSupervisor::new(&bad_host).unwrap();
-    let mut request = prepared.request_approval(100, 10).unwrap();
+    let mut request = prepared.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), prepared.workspace(), prepared.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            prepared.workspace(),
+            prepared.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(prepared.limits().resources()).unwrap();
     assert!(matches!(
@@ -1631,6 +1674,7 @@ fn should_quarantine_admission_instead_of_releasing_after_a_process_error() {
 
 #[test]
 fn should_release_admission_after_revocation_collects_a_running_image() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -1671,9 +1715,15 @@ fn should_release_admission_after_revocation_collects_a_running_image() {
     .unwrap();
     let observer =
         carapana_storage::PreparationAdmissionStore::open(fixture.database(), policy).unwrap();
-    let mut request = prepared.request_approval(100, 10).unwrap();
+    let mut request = prepared.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), prepared.workspace(), prepared.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            prepared.workspace(),
+            prepared.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(prepared.limits().resources()).unwrap();
     let start = Instant::now();
@@ -1718,6 +1768,7 @@ fn should_release_admission_after_revocation_collects_a_running_image() {
 
 #[test]
 fn should_quarantine_admission_after_a_controller_panic_before_effect() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     let Some(mut parent) = delegated_parent() else {
         return;
     };
@@ -1742,9 +1793,15 @@ fn should_quarantine_admission_after_a_controller_panic_before_effect() {
         1000,
     )
     .unwrap();
-    let mut request = prepared.request_approval(100, 10).unwrap();
+    let mut request = prepared.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), prepared.workspace(), prepared.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            prepared.workspace(),
+            prepared.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(prepared.limits().resources()).unwrap();
     let mut supervisor =
@@ -1851,6 +1908,7 @@ fn should_recover_abandoned_prepared_images_only_before_the_export_barrier() {
 
 #[test]
 fn should_recover_images_after_proven_scope_cleanup_and_later_owner_loss() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     const CHILD: &str = "CARAPANA_COMPLETED_IMAGE_EXIT_FIXTURE";
     if let Some(root) = std::env::var_os(CHILD) {
         use carapana_core::command_approval::ApprovalSubject;
@@ -1873,9 +1931,15 @@ fn should_recover_images_after_proven_scope_cleanup_and_later_owner_loss() {
             1000,
         )
         .unwrap();
-        let mut request = prepared.request_approval(100, 10).unwrap();
+        let mut request = prepared.request_approval(&operator, 100, 10).unwrap();
         let token = request
-            .approve_by_operator(&request.id(), prepared.workspace(), prepared.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                prepared.workspace(),
+                prepared.task(),
+                11,
+            )
             .unwrap();
         let mut group = parent.prepare(prepared.limits().resources()).unwrap();
         let output = carapana_daemon::ProcessSupervisor::new(env!("CARGO_BIN_EXE_carapanan"))
@@ -2041,6 +2105,7 @@ fn should_stop_a_running_image_when_the_controllers_real_memory_headroom_falls()
 }
 
 fn running_memory_headroom_child() {
+    let operator = carapana_core::command_approval::OperatorAuthority::mint_local();
     use carapana_core::command_approval::{ApprovalSubject, CommandProposal};
     let mut parent = delegated_parent().unwrap();
     let membership = fs::read_to_string("/proc/self/cgroup").unwrap();
@@ -2092,9 +2157,15 @@ fn running_memory_headroom_child() {
     .unwrap();
     let observer =
         carapana_storage::PreparationAdmissionStore::open(fixture.database(), policy).unwrap();
-    let mut request = prepared.request_approval(100, 10).unwrap();
+    let mut request = prepared.request_approval(&operator, 100, 10).unwrap();
     let token = request
-        .approve_by_operator(&request.id(), prepared.workspace(), prepared.task(), 11)
+        .approve_by_operator(
+            &operator,
+            &request.id(),
+            prepared.workspace(),
+            prepared.task(),
+            11,
+        )
         .unwrap();
     let mut group = parent.prepare(prepared.limits().resources()).unwrap();
     let started = Instant::now();

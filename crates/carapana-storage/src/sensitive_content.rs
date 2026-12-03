@@ -1,12 +1,13 @@
 //! Narrow deny rules only; a non-match never proves content is safe to share.
 
-const MARKERS: [&[u8]; 6] = [
+const MARKERS: [&[u8]; 7] = [
     b"-----BEGIN PRIVATE KEY-----",
     b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
     b"-----BEGIN RSA PRIVATE KEY-----",
     b"-----BEGIN DSA PRIVATE KEY-----",
     b"-----BEGIN EC PRIVATE KEY-----",
     b"-----BEGIN OPENSSH PRIVATE KEY-----",
+    b"-----BEGIN PGP PRIVATE KEY BLOCK-----",
 ];
 
 /// Returns whether bytes contain one of a small set of private-key PEM markers.
@@ -117,5 +118,15 @@ mod tests {
         let mut public = PrivateKeyMarkerStream::default();
         public.scan(b"-----BEGIN PUBLIC KEY-----");
         assert!(!public.detected_or_incomplete());
+        let mut pgp_public = PrivateKeyMarkerStream::default();
+        pgp_public.scan(b"-----BEGIN PGP PUBLIC KEY BLOCK-----");
+        assert!(!pgp_public.detected());
+        assert!(!pgp_public.detected_or_incomplete());
+        assert!(!contains_private_key_pem_marker(
+            b"-----BEGIN PGP PUBLIC KEY BLOCK-----"
+        ));
+        assert!(contains_private_key_pem_marker(
+            b"-----BEGIN PGP PRIVATE KEY BLOCK-----"
+        ));
     }
 }

@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-11-05, revisão 8.
+- **Atualizado:** 2026-12-03, revisão 12.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2409,10 +2409,36 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   `2bd07f6` (`docs(progress): track task lifecycle and roadmap status`) na branch
   `feat/delivery-2-local-ipc`. Push para `origin` confirmou avanço `41201f2..2bd07f6`; árvore limpa.
   Sem merge/deploy. O CI deste commit documental ainda não foi consultado.
-- **Próxima ação:** continuar a implementação da etapa atual nos gates de conteúdo/segredos e
-  origem autenticada de approvals; a validação do Mac e workloads representativos seguem com seus
-  responsáveis indicados acima. Manter este arquivo porque o plano amplo continua parcial. Não há
-  comando de background em execução a recuperar aqui.
+- **Fatia em andamento — PD-64, 2026-12-03:** pedido de aprovação guarda a autoridade local que
+  o abriu; outra emissão não aprova nem nega e não consome o pedido. Não liga UI, IPC, provider
+  nem executor. O termo novo do Antigravity foi registrado em PD-62: harness oficial não modificado
+  pode ser subagent/ACP/headless; token OAuth e proxy cru de modelo continuam fora. Isso não muda
+  a ordem do dogfooding. PD-63 registra que esse chamado, se existir, é posterior e só nessa forma.
+- **Verificado no processo — autoridade no caminho local, 2026-12-03:** a CLI e a TUI emitem
+  `LocalOperatorDesk` no processo e só enviam mutação de fila, sessão ou recovery enquanto o pedido
+  de aprovação dessa mesa ainda está vivo. Cada conexão IPC aceita emite outra autoridade e aplica
+  a mutação dentro da mesma janela. Um frame `approve_proposal` não decodifica. Outra emissão não
+  decide o pedido aberto e não o consome. Escopo vazio segue para o erro já existente do daemon.
+  O marcador de conteúdo também recusa bloco de chave privada PGP e não trata bloco público PGP
+  como segredo. Evidência local, `TMPDIR=/var/tmp`, Rust do repositório: `a_foreign_desk_cannot_decide_a_local_control_request`,
+  `substantial_incomplete_prefix_is_not_declared_safe_at_boundary`,
+  `approval_is_not_a_daemon_request_and_a_connection_desk_is_not_transferable` e
+  `tui_desk_is_not_approved_by_a_foreign_mint` passaram. Isso não prova clique, não impede peer do
+  mesmo UID, não classifica segredo em geral, não cobre `runtime.handle` chamado direto e não liga
+  provider nem tools. Os itens de checklist de conteúdo e de origem autenticada continuam abertos.
+- **Verificado no core — decisão de turno remoto, 2026-12-03:** `prepare_remote_turn` só monta
+  o pedido depois de consentimento do provider nesta sessão, dispensa desse provider ou desligamento
+  global das perguntas. Um marcador informado pelo chamador recusa mesmo nesses casos. A função não
+  lê o texto: flag falsa não torna o conteúdo seguro. `finish_streamed_turn` acumula texto, conta
+  tool call sem executar e, em cota, pausa. Yolo só recebe retomada automática quando o provider
+  informa a espera; sem horário, a escolha fica com o operador. Autenticação inválida não vira cota.
+  Seis testes de `provider_turn` passaram com `TMPDIR=/var/tmp`. Nada disso é chamado pela sessão,
+  pela CLI, pela TUI nem pelo daemon, e nenhum pedido saiu da máquina.
+- **Próxima ação:** fazer a sessão chamar essa decisão antes de qualquer envio, com o marcador
+  estreito já existente e com o consentimento explícito no caminho CLI/TUI. Manter tool call como
+  dado. Não tratar ausência de marcador como conteúdo seguro. A validação do Mac e os workloads
+  representativos seguem com os responsáveis já indicados. Manter este arquivo porque o plano
+  amplo continua parcial.
 
 Remover este registro somente quando o escopo acima estiver concluído e o resultado, evidências,
 decisões e limitações estiverem preservados nos documentos permanentes; não ao terminar uma fatia.

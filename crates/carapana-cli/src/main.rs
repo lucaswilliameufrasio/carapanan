@@ -289,11 +289,27 @@ fn run_daemon() -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(unix)]
+fn operator_effect<T>(
+    operator: &carapana_core::command_approval::LocalOperatorDesk,
+    workspace: &str,
+    task: &str,
+    action: &'static str,
+    subject: &str,
+    effect: impl FnOnce() -> T,
+) -> Result<T, Box<dyn Error>> {
+    carapana_core::command_approval::with_local_control(
+        operator, workspace, task, action, subject, effect,
+    )
+    .map_err(|_| "local control rejected this confirmation; nothing was sent".into())
+}
+
+#[cfg(unix)]
 fn run_client(
     command: Commands,
     path: &Path,
     output: &mut impl Write,
 ) -> Result<(), Box<dyn Error>> {
+    let operator = carapana_core::command_approval::LocalOperatorDesk::mint();
     match command {
         Commands::Daemon => unreachable!("daemon command is handled before client dispatch"),
         Commands::Tui => return tui::run(path),
@@ -315,12 +331,21 @@ fn run_client(
                     "workspace path must be valid UTF-8",
                 )
             })?;
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::CreateSession {
-                    workspace_path: workspace_path.to_owned(),
-                }),
-            )
+            let response = operator_effect(
+                &operator,
+                workspace_path,
+                "create-session",
+                "create-session",
+                workspace_path,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::CreateSession {
+                            workspace_path: workspace_path.to_owned(),
+                        }),
+                    )
+                },
+            )?
             .map_err(|_| "session creation request failed; outcome may be uncertain; inspect sessions before retry")?;
             match response.payload {
                 DaemonResponse::SessionCreated { session_id } if !session_id.trim().is_empty() => {
@@ -338,15 +363,24 @@ fn run_client(
         }
         Commands::Queue { session_id } => {
             let (text, selection) = read_queue_input()?;
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::EnqueueMessage {
-                    session_id: session_id.clone(),
-                    text,
-                    selection,
-                    origin: MessageOrigin::Cli,
-                }),
-            )
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "enqueue",
+                "enqueue",
+                &session_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::EnqueueMessage {
+                            session_id: session_id.clone(),
+                            text,
+                            selection,
+                            origin: MessageOrigin::Cli,
+                        }),
+                    )
+                },
+            )?
             .map_err(|_| "enqueue request failed; outcome may be uncertain; inspect session before retry")?;
             match response.payload {
                 DaemonResponse::MessageQueued {
@@ -598,14 +632,24 @@ fn run_client(
             message_id,
             expected_sequence,
         } => {
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::RemoveQueuedMessage {
-                    session_id,
-                    message_id,
-                    expected_sequence,
-                }),
-            ).map_err(|_| "queue removal request failed; outcome may be uncertain; inspect session before retry")?;
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "queue-remove",
+                "remove",
+                &message_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::RemoveQueuedMessage {
+                            session_id: session_id.clone(),
+                            message_id: message_id.clone(),
+                            expected_sequence,
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "queue removal request failed; outcome may be uncertain; inspect session before retry")?;
             match response.payload {
                 DaemonResponse::QueueRemoval {
                     result: carapana_protocol::QueueRemovalResult::Removed { event_sequence },
@@ -845,9 +889,26 @@ fn run_client(
             draft_file,
         } => {
             let (text, selection) = read_queue_draft(&draft_file)?;
-            let response = ipc_request(path, Envelope::new(DaemonRequest::EditQueuedMessage {
-                session_id, message_id, text, selection, expected_sequence,
-            })).map_err(|_| "edit request failed; outcome may be uncertain; draft file was not changed; inspect session before retry")?;
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "queue-edit",
+                "edit",
+                &message_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::EditQueuedMessage {
+                            session_id: session_id.clone(),
+                            message_id: message_id.clone(),
+                            text,
+                            selection,
+                            expected_sequence,
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "edit request failed; outcome may be uncertain; draft file was not changed; inspect session before retry")?;
             match response.payload {
                 DaemonResponse::QueueEdit { result: carapana_protocol::QueueEditResult::Edited { event_sequence } } if expected_sequence.checked_add(1) == Some(event_sequence) => {
                     writeln!(output, "Queued message edited. Event sequence: {event_sequence}. Draft file retained; no work was started.")?;
@@ -869,15 +930,25 @@ fn run_client(
             if before.is_some() == end {
                 return Err("specify exactly one of --before or --end".into());
             }
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::MoveQueuedMessage {
-                    session_id,
-                    message_id,
-                    before_message_id: before,
-                    expected_sequence,
-                }),
-            ).map_err(|_| "queue move request failed; outcome may be uncertain; inspect session before retry")?;
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "queue-move",
+                "move",
+                &message_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::MoveQueuedMessage {
+                            session_id: session_id.clone(),
+                            message_id: message_id.clone(),
+                            before_message_id: before,
+                            expected_sequence,
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "queue move request failed; outcome may be uncertain; inspect session before retry")?;
             match response.payload {
                 DaemonResponse::QueueMove {
                     result: carapana_protocol::QueueMoveResult::Moved { event_sequence },
@@ -906,12 +977,22 @@ fn run_client(
             }
         }
         Commands::Hibernate { session_id } => {
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::HibernateSession {
-                    session_id: session_id.clone(),
-                }),
-            ).map_err(|_| "hibernation request failed; outcome may be uncertain; inspect session before retry")?;
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "hibernate",
+                "hibernate",
+                &session_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::HibernateSession {
+                            session_id: session_id.clone(),
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "hibernation request failed; outcome may be uncertain; inspect session before retry")?;
             match response.payload {
                 DaemonResponse::SessionHibernated { session_id: returned_id } if returned_id == session_id => {
                     let session_id = terminal_field(&returned_id);
@@ -927,12 +1008,21 @@ fn run_client(
             }
         }
         Commands::Wake { session_id } => {
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::WakeSession {
-                    session_id: session_id.clone(),
-                }),
-            )
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "wake",
+                "wake",
+                &session_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::WakeSession {
+                            session_id: session_id.clone(),
+                        }),
+                    )
+                },
+            )?
             .map_err(
                 |_| "wake request failed; outcome may be uncertain; inspect session before retry",
             )?;
@@ -1076,13 +1166,23 @@ fn run_client(
             if !confirm {
                 return Err("acknowledging a recovery path requires --confirm".into());
             }
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::AcknowledgeRecoveryPath {
-                    session_id,
-                    path: relative_path.clone(),
-                }),
-            ).map_err(|_| "recovery acknowledgment failed; outcome may be uncertain; inspect session before retry")?;
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "recovery-ack",
+                "acknowledge-recovery",
+                &relative_path,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::AcknowledgeRecoveryPath {
+                            session_id: session_id.clone(),
+                            path: relative_path.clone(),
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "recovery acknowledgment failed; outcome may be uncertain; inspect session before retry")?;
             let (path, status) = match response.payload {
                 DaemonResponse::RecoveryPathAcknowledged { path, status }
                     if Path::new(&path) == Path::new(&relative_path) => (path, status),
@@ -1139,10 +1239,22 @@ fn run_client(
                 )?;
                 return Ok(());
             }
-            let response = ipc_request(
-                path,
-                Envelope::new(DaemonRequest::ResumeRecovered { session_id: session_id.clone() }),
-            ).map_err(|_| "recovery resume failed; outcome may be uncertain; inspect session before retry")?;
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "recovery-resume",
+                "resume-recovered",
+                &session_id,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::ResumeRecovered {
+                            session_id: session_id.clone(),
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "recovery resume failed; outcome may be uncertain; inspect session before retry")?;
             let session_id = match response.payload {
                 DaemonResponse::RecoveryResumed { session_id: returned_id } if returned_id == session_id => returned_id,
                 DaemonResponse::Error { code } => return Err(format!("daemon reported recovery resume error: {code:?}; outcome may be uncertain; inspect session before retry").into()),

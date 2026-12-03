@@ -3,7 +3,10 @@
 use super::capture::{AdmissionCheck, ScopedLaunchGate};
 use super::*;
 use carapana_core::{
-    command_approval::{ApprovalSubject, ApprovedProposal, CommandApprovalError, ProposalApproval},
+    command_approval::{
+        ApprovalSubject, ApprovedProposal, CommandApprovalError, OperatorAuthority,
+        ProposalApproval,
+    },
     trust::{TaskId, WorkspaceId},
 };
 use carapana_sandbox::{
@@ -123,10 +126,11 @@ impl<'store> SandboxExecutionProposal<'store> {
     }
     pub fn request_approval(
         &self,
+        authority: &OperatorAuthority,
         expires_at: u64,
         now: u64,
     ) -> Result<ProposalApproval<'_, Self>, CommandApprovalError> {
-        ProposalApproval::new(self, expires_at, now)
+        ProposalApproval::new(authority, self, expires_at, now)
     }
 }
 

@@ -34,7 +34,10 @@ fn selection_debug_is_redacted_without_changing_wire_contract() {
     assert!(!debug.contains("synthetic"));
     let wire = serde_json::to_value(&selection).unwrap();
     assert_eq!(wire["model"], "synthetic-model-sensitive");
-    assert_eq!(serde_json::from_value::<Selection>(wire).unwrap(), selection);
+    assert_eq!(
+        serde_json::from_value::<Selection>(wire).unwrap(),
+        selection
+    );
 }
 
 #[test]

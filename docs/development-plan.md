@@ -1653,6 +1653,10 @@ Gemini
 local
 ```
 
+Provider adicional usa a credencial que o próprio fornecedor documenta para aplicativo
+de terceiro. Token de assinatura de outro cliente, rodízio de contas e o desenho do
+T3 Code ficam fora. A regra está em PD-62.
+
 ---
 
 # 53. ChatGPT provider
@@ -2718,6 +2722,12 @@ Perguntar pede approval para delegar; Auto/Yolo podem delegar dentro de budgets 
 permissões. Planejar só investiga. Não ampliar privilégios nem impor worktrees.
 Sem capacidade para subagent, continuar sozinho ou aguardar; nunca aumentar limites
 automaticamente. Pausar apenas se não houver alternativa dentro do orçamento.
+
+O fluxo posterior de cards é outro papel, descrito em PD-63. Um orquestrador só
+distribui, depois que uma sessão local consegue terminar uma tarefa. Cada card espera
+ok, vai para um worktree, outra família revisa, e a pessoa faz o merge. Deploy e flag
+são ordens separadas. Esse fluxo não altera a delegação geral acima nem autoriza
+implementá-lo agora.
 
 ---
 

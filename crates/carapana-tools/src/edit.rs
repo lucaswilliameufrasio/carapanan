@@ -2,7 +2,10 @@
 
 use crate::{TextDiffPreview, TextDiffPreviewError, create_snapshot_diff_preview};
 use carapana_core::{
-    command_approval::{ApprovalSubject, ApprovedProposal, CommandApprovalError, ProposalApproval},
+    command_approval::{
+        ApprovalSubject, ApprovedProposal, CommandApprovalError, OperatorAuthority,
+        ProposalApproval,
+    },
     trust::{TaskId, WorkspaceId},
 };
 use carapana_storage::{WorkspaceFileSnapshot, WorkspaceFileWriteError, WorkspaceMetadata};
@@ -52,10 +55,11 @@ impl WorkspaceEditProposal {
     }
     pub fn request_approval(
         &self,
+        authority: &OperatorAuthority,
         expires_at: u64,
         now: u64,
     ) -> Result<ProposalApproval<'_, Self>, CommandApprovalError> {
-        ProposalApproval::new(self, expires_at, now)
+        ProposalApproval::new(authority, self, expires_at, now)
     }
 }
 
@@ -195,15 +199,17 @@ mod tests {
 
     #[test]
     fn should_apply_only_the_candidate_bound_to_the_reviewed_snapshot_and_request() {
+        let operator = OperatorAuthority::mint_local();
         let fixture = Fixture::new();
         let proposal = fixture.proposal("after\n");
         let other = fixture.proposal("not approved\n");
         assert_eq!(proposal.relative_path(), Path::new("source.txt"));
         assert!(proposal.preview().unified_diff.contains("+after"));
-        let mut request = proposal.request_approval(20, 10).unwrap();
-        let other_request = other.request_approval(20, 10).unwrap();
+        let mut request = proposal.request_approval(&operator, 20, 10).unwrap();
+        let other_request = other.request_approval(&operator, 20, 10).unwrap();
         assert!(matches!(
             request.approve_by_operator(
+                &operator,
                 &other_request.id(),
                 proposal.workspace(),
                 proposal.task(),
@@ -212,7 +218,13 @@ mod tests {
             Err(CommandApprovalError::WrongRequest)
         ));
         let token = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         apply_approved_workspace_edit(
             token,
@@ -224,18 +236,31 @@ mod tests {
         .unwrap();
         assert_eq!(fixture.bytes(), b"after\n");
         assert!(matches!(
-            request.approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 12),
+            request.approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                12
+            ),
             Err(CommandApprovalError::NotPending)
         ));
     }
 
     #[test]
     fn should_preserve_concurrent_work_and_require_a_new_decision_after_conflict() {
+        let operator = OperatorAuthority::mint_local();
         let fixture = Fixture::new();
         let proposal = fixture.proposal("candidate\n");
-        let mut request = proposal.request_approval(20, 10).unwrap();
+        let mut request = proposal.request_approval(&operator, 20, 10).unwrap();
         let token = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         fs::write(fixture.root.join("source.txt"), b"external edit\n").unwrap();
         assert!(matches!(
@@ -252,19 +277,32 @@ mod tests {
         ));
         assert_eq!(fixture.bytes(), b"external edit\n");
         assert!(matches!(
-            request.approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 12),
+            request.approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                12
+            ),
             Err(CommandApprovalError::NotPending)
         ));
     }
 
     #[test]
     fn should_reject_expired_revoked_and_wrong_scope_approvals_without_writing() {
+        let operator = OperatorAuthority::mint_local();
         for case in 0..4 {
             let fixture = Fixture::new();
             let proposal = fixture.proposal("candidate\n");
-            let mut request = proposal.request_approval(20, 10).unwrap();
+            let mut request = proposal.request_approval(&operator, 20, 10).unwrap();
             let token = request
-                .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+                .approve_by_operator(
+                    &operator,
+                    &request.id(),
+                    proposal.workspace(),
+                    proposal.task(),
+                    11,
+                )
                 .unwrap();
             let other_workspace = WorkspaceId::new("other").unwrap();
             let other_task = TaskId::new("other").unwrap();
@@ -287,12 +325,19 @@ mod tests {
 
     #[test]
     fn should_reject_another_filesystem_workspace_even_when_logical_ids_match() {
+        let operator = OperatorAuthority::mint_local();
         let first = Fixture::new();
         let other = Fixture::new();
         let proposal = first.proposal("candidate\n");
-        let mut request = proposal.request_approval(20, 10).unwrap();
+        let mut request = proposal.request_approval(&operator, 20, 10).unwrap();
         let token = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         assert!(matches!(
             apply_approved_workspace_edit(
@@ -312,11 +357,18 @@ mod tests {
 
     #[test]
     fn should_preserve_original_bytes_when_the_request_controller_is_discarded() {
+        let operator = OperatorAuthority::mint_local();
         let fixture = Fixture::new();
         let proposal = fixture.proposal("candidate\n");
-        let mut request = proposal.request_approval(20, 10).unwrap();
+        let mut request = proposal.request_approval(&operator, 20, 10).unwrap();
         let token = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         drop(request);
         assert!(matches!(

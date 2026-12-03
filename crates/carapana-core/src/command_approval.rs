@@ -4,7 +4,7 @@
 //! An approval token is only one gate. A future effect boundary must take it by value, validate it
 //! immediately before the effect, and independently enforce sandbox/content/resource/concurrency policy.
 
-use crate::trust::{TaskId, WorkspaceId};
+use crate::trust::{IdentifierError, TaskId, WorkspaceId};
 use std::{
     ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
@@ -141,6 +141,166 @@ pub type ApprovedCommand<'proposal> = ApprovedProposal<'proposal, CommandProposa
 #[derive(Clone)]
 pub struct CommandApprovalId(Arc<()>);
 
+/// Local operator capability. It is not a session id, a click payload, or a model event.
+/// Only the authority that opened a request can approve or deny it. The value cannot be
+/// serialized, parsed, or rebuilt from daemon JSON.
+#[derive(Clone)]
+pub struct OperatorAuthority(Arc<()>);
+
+impl OperatorAuthority {
+    /// Mint a capability for the local control path. Model loops and IPC decoders must not receive it.
+    pub fn mint_local() -> Self {
+        Self(Arc::new(()))
+    }
+}
+
+/// In-process description of one local control effect.
+/// It is not a command, not an IPC payload, and not safe to log.
+pub struct LocalControlProposal {
+    workspace: WorkspaceId,
+    task: TaskId,
+    action: &'static str,
+    subject: String,
+}
+
+impl LocalControlProposal {
+    /// `subject` identifies the exact target, such as a message id. Do not pass message text.
+    pub fn new(
+        workspace: impl Into<String>,
+        task: impl Into<String>,
+        action: &'static str,
+        subject: impl Into<String>,
+    ) -> Result<Self, IdentifierError> {
+        let subject = subject.into();
+        if action.is_empty() || subject.trim().is_empty() {
+            return Err(IdentifierError::Empty);
+        }
+        Ok(Self {
+            workspace: WorkspaceId::new(workspace)?,
+            task: TaskId::new(task)?,
+            action,
+            subject,
+        })
+    }
+
+    pub fn action(&self) -> &'static str {
+        self.action
+    }
+
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+}
+
+impl ApprovalSubject for LocalControlProposal {
+    fn workspace(&self) -> &WorkspaceId {
+        &self.workspace
+    }
+
+    fn task(&self) -> &TaskId {
+        &self.task
+    }
+}
+
+/// Holder of the local operator capability. Cloning shares the same capability.
+/// A new [`LocalOperatorDesk::mint`] is a different operator. IPC frames cannot build this value.
+#[derive(Clone)]
+pub struct LocalOperatorDesk {
+    authority: OperatorAuthority,
+}
+
+const LOCAL_CONTROL_NOW: u64 = 1;
+const LOCAL_CONTROL_EXPIRES: u64 = 2;
+
+impl LocalOperatorDesk {
+    /// Mint the capability for one local control path. This does not prove a human click.
+    pub fn mint() -> Self {
+        Self {
+            authority: OperatorAuthority::mint_local(),
+        }
+    }
+
+    pub fn open<'proposal, P: ApprovalSubject>(
+        &self,
+        proposal: &'proposal P,
+        expires_at: u64,
+        now: u64,
+    ) -> Result<ProposalApproval<'proposal, P>, CommandApprovalError> {
+        ProposalApproval::new(&self.authority, proposal, expires_at, now)
+    }
+
+    pub fn approve<'proposal, P: ApprovalSubject>(
+        &self,
+        request: &mut ProposalApproval<'proposal, P>,
+        id: &CommandApprovalId,
+        workspace: &WorkspaceId,
+        task: &TaskId,
+        now: u64,
+    ) -> Result<ApprovedProposal<'proposal, P>, CommandApprovalError> {
+        request.approve_by_operator(&self.authority, id, workspace, task, now)
+    }
+
+    pub fn deny<'proposal, P: ApprovalSubject>(
+        &self,
+        request: &mut ProposalApproval<'proposal, P>,
+        id: &CommandApprovalId,
+        workspace: &WorkspaceId,
+        task: &TaskId,
+        now: u64,
+    ) -> Result<(), CommandApprovalError> {
+        request.deny_by_operator(&self.authority, id, workspace, task, now)
+    }
+}
+
+/// This desk could not approve the proposal. The effect was not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalControlError {
+    Rejected,
+}
+
+/// Approve `subject` with `desk` and run `effect` while that request is still alive.
+/// Dropping the request revokes the token, so the effect must happen inside this call.
+/// An empty scope runs the effect too: malformed payloads keep their existing errors.
+/// The token is not serializable and is not available to the effect.
+pub fn with_local_control<T>(
+    desk: &LocalOperatorDesk,
+    workspace: &str,
+    task: &str,
+    action: &'static str,
+    subject: &str,
+    effect: impl FnOnce() -> T,
+) -> Result<T, LocalControlError> {
+    let proposal = match LocalControlProposal::new(workspace, task, action, subject) {
+        Ok(proposal) => proposal,
+        Err(IdentifierError::Empty) => return Ok(effect()),
+    };
+    let mut request = match desk.open(&proposal, LOCAL_CONTROL_EXPIRES, LOCAL_CONTROL_NOW) {
+        Ok(request) => request,
+        Err(_) => return Err(LocalControlError::Rejected),
+    };
+    let id = request.id();
+    let approved = match desk.approve(
+        &mut request,
+        &id,
+        proposal.workspace(),
+        proposal.task(),
+        LOCAL_CONTROL_NOW,
+    ) {
+        Ok(approved) => approved,
+        Err(_) => return Err(LocalControlError::Rejected),
+    };
+    if approved
+        .validate_for_effect(proposal.workspace(), proposal.task(), LOCAL_CONTROL_NOW)
+        .is_err()
+    {
+        return Err(LocalControlError::Rejected);
+    }
+    let value = effect();
+    drop(approved);
+    drop(request);
+    Ok(value)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandApprovalState {
     Pending,
@@ -154,15 +314,17 @@ pub enum CommandApprovalError {
     ExpiryNotInFuture,
     Expired,
     WrongRequest,
+    UnauthenticatedOrigin,
     WrongWorkspace,
     WrongTask,
     NotPending,
     Invalidated,
 }
 
-/// A single request for one immutable proposal. Callers must authenticate operator event origin.
+/// A single request for one immutable proposal, bound to the local operator authority that opened it.
 pub struct ProposalApproval<'proposal, P: ApprovalSubject> {
     proposal: &'proposal P,
+    authority: OperatorAuthority,
     id: CommandApprovalId,
     state: CommandApprovalState,
     expires_at: u64,
@@ -177,7 +339,9 @@ struct ApprovalClock {
 
 impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
     /// `now` and `expires_at` must use the same caller-defined monotonic clock.
+    /// `authority` is the local operator capability that may later approve this exact request.
     pub fn new(
+        authority: &OperatorAuthority,
         proposal: &'proposal P,
         expires_at: u64,
         now: u64,
@@ -187,6 +351,7 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
         }
         Ok(Self {
             proposal,
+            authority: authority.clone(),
             id: CommandApprovalId(Arc::new(())),
             state: CommandApprovalState::Pending,
             expires_at,
@@ -208,15 +373,17 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
         self.proposal
     }
 
-    /// This method records a direct operator decision; it does not authenticate a UI or model event.
+    /// Records a decision from the same local authority that opened the request.
+    /// A cloned approval id, a model event, or a different mint cannot approve it.
     pub fn approve_by_operator(
         &mut self,
+        authority: &OperatorAuthority,
         id: &CommandApprovalId,
         workspace: &WorkspaceId,
         task: &TaskId,
         now: u64,
     ) -> Result<ApprovedProposal<'proposal, P>, CommandApprovalError> {
-        self.validate_decision(id, workspace, task, now)?;
+        self.validate_decision(authority, id, workspace, task, now)?;
         self.state = CommandApprovalState::Approved;
         Ok(ApprovedProposal {
             proposal: self.proposal,
@@ -228,12 +395,13 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
 
     pub fn deny_by_operator(
         &mut self,
+        authority: &OperatorAuthority,
         id: &CommandApprovalId,
         workspace: &WorkspaceId,
         task: &TaskId,
         now: u64,
     ) -> Result<(), CommandApprovalError> {
-        self.validate_decision(id, workspace, task, now)?;
+        self.validate_decision(authority, id, workspace, task, now)?;
         self.state = CommandApprovalState::Denied;
         self.revoked.store(true, Ordering::Release);
         Ok(())
@@ -252,11 +420,15 @@ impl<'proposal, P: ApprovalSubject> ProposalApproval<'proposal, P> {
 
     fn validate_decision(
         &self,
+        authority: &OperatorAuthority,
         id: &CommandApprovalId,
         workspace: &WorkspaceId,
         task: &TaskId,
         now: u64,
     ) -> Result<(), CommandApprovalError> {
+        if !Arc::ptr_eq(&self.authority.0, &authority.0) {
+            return Err(CommandApprovalError::UnauthenticatedOrigin);
+        }
         if !Arc::ptr_eq(&self.id.0, &id.0) {
             return Err(CommandApprovalError::WrongRequest);
         }
@@ -351,7 +523,8 @@ fn validate_scope(
         clock.expired.store(true, Ordering::Release);
         return Err(CommandApprovalError::Expired);
     }
-    if clock.observed_time.fetch_max(now, Ordering::AcqRel) > now {
+    let previous = clock.observed_time.fetch_max(now, Ordering::AcqRel);
+    if previous > now {
         revoked.store(true, Ordering::Release);
         return Err(CommandApprovalError::Invalidated);
     }
@@ -375,11 +548,12 @@ mod tests {
 
     #[test]
     fn should_bind_a_single_approval_to_the_exact_immutable_proposal() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("synthetic argument");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let id = request.id();
         let approved = request
-            .approve_by_operator(&id, proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 11)
             .unwrap();
         assert_eq!(request.state(), CommandApprovalState::Approved);
         assert!(std::ptr::eq(approved.proposal(), &proposal));
@@ -393,7 +567,7 @@ mod tests {
                 .is_ok()
         );
         assert!(matches!(
-            request.approve_by_operator(&id, proposal.workspace(), proposal.task(), 12),
+            request.approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 12),
             Err(CommandApprovalError::NotPending)
         ));
         assert_eq!(
@@ -404,10 +578,17 @@ mod tests {
 
     #[test]
     fn should_never_reactivate_an_expired_approval_when_clock_regresses() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("synthetic");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let token = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         assert_eq!(
             token.validate_for_effect(proposal.workspace(), proposal.task(), 20),
@@ -422,10 +603,17 @@ mod tests {
 
     #[test]
     fn should_revoke_approval_when_effect_clock_regresses_before_expiry() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("synthetic");
-        let mut request = CommandApproval::new(&proposal, 30, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 30, 10).unwrap();
         let token = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 15)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                15,
+            )
             .unwrap();
         assert!(
             token
@@ -446,57 +634,169 @@ mod tests {
 
     #[test]
     fn should_not_approve_when_decision_clock_precedes_request_creation() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("synthetic");
-        let mut request = CommandApproval::new(&proposal, 30, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 30, 10).unwrap();
         let id = request.id();
         assert!(
             request
-                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 9)
+                .approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 9)
                 .is_err()
         );
         assert!(
             request
-                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 11)
+                .approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 11)
                 .is_err()
         );
     }
 
     #[test]
     fn should_never_approve_a_pending_request_after_observed_expiry() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("synthetic");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let id = request.id();
         assert!(matches!(
-            request.approve_by_operator(&id, proposal.workspace(), proposal.task(), 20),
+            request.approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 20),
             Err(CommandApprovalError::Expired)
         ));
         assert!(
             request
-                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 12)
+                .approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 12)
                 .is_err()
         );
     }
 
     #[test]
     fn should_refuse_another_request_even_for_the_same_workspace_and_task() {
+        let operator = OperatorAuthority::mint_local();
         let first = proposal("first");
         let second = proposal("second");
-        let mut request = CommandApproval::new(&first, 20, 10).unwrap();
-        let other_request = CommandApproval::new(&second, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &first, 20, 10).unwrap();
+        let other_request = CommandApproval::new(&operator, &second, 20, 10).unwrap();
         assert!(matches!(
-            request.approve_by_operator(&other_request.id(), first.workspace(), first.task(), 11),
+            request.approve_by_operator(
+                &operator,
+                &other_request.id(),
+                first.workspace(),
+                first.task(),
+                11
+            ),
             Err(CommandApprovalError::WrongRequest)
         ));
         assert_eq!(request.state(), CommandApprovalState::Pending);
     }
 
     #[test]
+    fn should_reject_a_different_local_authority_without_consuming_the_request() {
+        let owner = OperatorAuthority::mint_local();
+        let stranger = OperatorAuthority::mint_local();
+        let proposal = proposal("synthetic");
+        let mut request = CommandApproval::new(&owner, &proposal, 20, 10).unwrap();
+        let id = request.id();
+        assert!(matches!(
+            request.approve_by_operator(&stranger, &id, proposal.workspace(), proposal.task(), 11),
+            Err(CommandApprovalError::UnauthenticatedOrigin)
+        ));
+        assert_eq!(
+            request.deny_by_operator(&stranger, &id, proposal.workspace(), proposal.task(), 11),
+            Err(CommandApprovalError::UnauthenticatedOrigin)
+        );
+        assert_eq!(request.state(), CommandApprovalState::Pending);
+        assert!(
+            request
+                .approve_by_operator(&owner, &id, proposal.workspace(), proposal.task(), 11)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_foreign_desk_cannot_decide_a_local_control_request() {
+        let owner = LocalOperatorDesk::mint();
+        let stranger = LocalOperatorDesk::mint();
+        let proposal =
+            LocalControlProposal::new("workspace-a", "queue-remove", "remove", "message-1")
+                .unwrap();
+        assert_eq!(proposal.action(), "remove");
+        assert_eq!(proposal.subject(), "message-1");
+        let mut request = owner
+            .open(&proposal, LOCAL_CONTROL_EXPIRES, LOCAL_CONTROL_NOW)
+            .unwrap();
+        let id = request.id();
+        assert!(matches!(
+            stranger.approve(
+                &mut request,
+                &id,
+                proposal.workspace(),
+                proposal.task(),
+                LOCAL_CONTROL_NOW,
+            ),
+            Err(CommandApprovalError::UnauthenticatedOrigin)
+        ));
+        assert_eq!(
+            stranger.deny(
+                &mut request,
+                &id,
+                proposal.workspace(),
+                proposal.task(),
+                LOCAL_CONTROL_NOW,
+            ),
+            Err(CommandApprovalError::UnauthenticatedOrigin)
+        );
+        assert_eq!(request.state(), CommandApprovalState::Pending);
+        assert!(
+            owner
+                .approve(
+                    &mut request,
+                    &id,
+                    proposal.workspace(),
+                    proposal.task(),
+                    LOCAL_CONTROL_NOW,
+                )
+                .is_ok()
+        );
+        let mut ran = false;
+        assert!(
+            with_local_control(
+                &owner,
+                "workspace-a",
+                "queue-remove",
+                "remove",
+                "message-1",
+                || {
+                    ran = true;
+                },
+            )
+            .is_ok()
+        );
+        assert!(ran);
+        let mut empty_ran = false;
+        assert!(
+            with_local_control(&owner, " ", "queue-remove", "remove", "message-1", || {
+                empty_ran = true;
+            })
+            .is_ok()
+        );
+        assert!(empty_ran);
+        let mut blank_subject_ran = false;
+        assert!(
+            with_local_control(&owner, "workspace-a", "queue-remove", "remove", " ", || {
+                blank_subject_ran = true;
+            })
+            .is_ok()
+        );
+        assert!(blank_subject_ran);
+    }
+
+    #[test]
     fn should_reject_scope_mismatch_without_consuming_a_pending_request() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("first");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let id = request.id();
         assert!(matches!(
             request.approve_by_operator(
+                &operator,
                 &id,
                 &WorkspaceId::new("other").unwrap(),
                 proposal.task(),
@@ -506,6 +806,7 @@ mod tests {
         ));
         assert!(matches!(
             request.approve_by_operator(
+                &operator,
                 &id,
                 proposal.workspace(),
                 &TaskId::new("other").unwrap(),
@@ -516,17 +817,24 @@ mod tests {
         assert_eq!(request.state(), CommandApprovalState::Pending);
         assert!(
             request
-                .approve_by_operator(&id, proposal.workspace(), proposal.task(), 11)
+                .approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 11)
                 .is_ok()
         );
     }
 
     #[test]
     fn should_revoke_tokens_already_issued_before_intervention() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("first");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let approved = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         request.invalidate();
         assert_eq!(request.state(), CommandApprovalState::Invalidated);
@@ -538,10 +846,17 @@ mod tests {
 
     #[test]
     fn should_revoke_issued_tokens_when_the_request_controller_is_dropped() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("first");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let approved = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         drop(request);
         assert_eq!(
@@ -552,10 +867,17 @@ mod tests {
 
     #[test]
     fn should_recheck_workspace_and_task_at_the_future_effect_boundary() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("first");
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let approved = request
-            .approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11)
+            .approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11,
+            )
             .unwrap();
         assert_eq!(
             approved.validate_for_effect(&WorkspaceId::new("other").unwrap(), proposal.task(), 12),
@@ -590,30 +912,43 @@ mod tests {
 
     #[test]
     fn should_keep_denied_invalidated_and_expired_requests_closed() {
+        let operator = OperatorAuthority::mint_local();
         let proposal = proposal("first");
         assert!(matches!(
-            CommandApproval::new(&proposal, 10, 10),
+            CommandApproval::new(&operator, &proposal, 10, 10),
             Err(CommandApprovalError::ExpiryNotInFuture)
         ));
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         let id = request.id();
         request
-            .deny_by_operator(&id, proposal.workspace(), proposal.task(), 11)
+            .deny_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 11)
             .unwrap();
         assert_eq!(request.state(), CommandApprovalState::Denied);
         assert!(matches!(
-            request.approve_by_operator(&id, proposal.workspace(), proposal.task(), 11),
+            request.approve_by_operator(&operator, &id, proposal.workspace(), proposal.task(), 11),
             Err(CommandApprovalError::NotPending)
         ));
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         request.invalidate();
         assert!(matches!(
-            request.approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 11),
+            request.approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                11
+            ),
             Err(CommandApprovalError::Invalidated)
         ));
-        let mut request = CommandApproval::new(&proposal, 20, 10).unwrap();
+        let mut request = CommandApproval::new(&operator, &proposal, 20, 10).unwrap();
         assert!(matches!(
-            request.approve_by_operator(&request.id(), proposal.workspace(), proposal.task(), 20),
+            request.approve_by_operator(
+                &operator,
+                &request.id(),
+                proposal.workspace(),
+                proposal.task(),
+                20
+            ),
             Err(CommandApprovalError::Expired)
         ));
     }

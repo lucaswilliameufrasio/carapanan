@@ -1503,3 +1503,81 @@ quando a política explícita de fila estiver configurada. Sem ativar execução
   (256 MiB, swap zero, 32 tarefas, CPU 100%, 60 s), sem reconfiguração persistente. O mesmo binário
   é identificado por SHA-256. Resultados não autorizam comparar capacidade entre máquinas ou
   escolher paralelismo final. Mac será validado manualmente pelo operador, sem SSH do agente.
+
+## PD-62 — Credencial de terceiro, sem token de assinatura alheia
+
+**Data:** 30 de novembro de 2026
+
+**Status:** aprovado pelo operador. Fronteira de produto a partir dos termos públicos lidos
+em 28 de novembro de 2026. Não é parecer jurídico e não autoriza implementação.
+
+- O Carapanã não coleta, não guarda e não reenvia token de assinatura de outro cliente.
+  `claude setup-token`, OAuth de Claude.ai, sessão do Grok Build e login pessoal do Gemini
+  CLI ficam fora.
+- Antigravity, seção 6 dos termos adicionais lida em 3 de dezembro de 2026: o harness oficial
+  não modificado pode ser chamado por outro harness como ferramenta ou subagent, envolvido por
+  uma interface de terceiro via ACP, ou executado em modo headless. Continua proibido usar o
+  token OAuth fora do runtime oficial, alterar ou contornar esse runtime, usar o harness como
+  proxy cru de modelo para o loop do Carapanã, e repartir cota entre contas. Suspensão, se
+  houver, fica no acesso ao Antigravity e tem caminho de recurso. Esta permissão não antecipa
+  a integração e não substitui o dogfooding com ChatGPT.
+- Cada provider entra pelo credential que ele documenta para um aplicativo de terceiro.
+  ChatGPT continua no Sign in with ChatGPT oficial, e só com `chatgpt.tokens.use.direct`.
+  Claude de terceiro usa chave de API do Console ou linked billing de organização do Console.
+  Esse linked billing não aceita plano Pro, Max, Ultra, Team nem Enterprise. Gemini de
+  terceiro usa chave do AI Studio ou Vertex. Grok de terceiro usa `XAI_API_KEY`, até a xAI
+  publicar um grant próprio para este produto, no modelo do anúncio dela para a Kilo Code.
+- Uma conta por provider. Cota esgotada pausa, como em PD-10. Não há rodízio de contas,
+  soma de cotas nem o desenho do T3 Code.
+- Reabrir esta decisão quando um provider publicar um grant oficial para harness de terceiro
+  comparável ao Sign in with ChatGPT.
+
+## PD-63 — Orquestrador de cards, depois que uma sessão local termina uma tarefa
+
+**Data:** 30 de novembro de 2026
+
+**Status:** aprovado pelo operador como comportamento posterior. Não entra na entrega atual
+e não dispensa o dogfooding de PD-02.
+
+A pessoa fala com um agente. Esse agente abre um card com a frase dela, espera o ok dela,
+e cada card aprovado vai para um worktree. Outra família de modelo revisa. A pessoa faz o
+merge. Deploy e ligar uma flag são outras ordens. Rotação de conta e T3 Code continuam fora,
+conforme PD-62.
+
+- Este fluxo só começa depois que uma sessão local do Carapanã consegue terminar uma tarefa.
+  Até lá, o produto continua a sessão única. O orquestrador não substitui esse marco.
+- O orquestrador distribui cards. Ele não edita código, não faz merge, não faz deploy e não
+  liga flag. O ok do card é obrigatório antes de criar o worktree, também em Auto e Yolo.
+  Isso especializa PD-15 só neste fluxo.
+- Quem coda é a sessão trabalhadora, dentro do worktree, com as mesmas proteções de uma
+  sessão local e com a credencial de PD-62. O Carapanã não entrega o card a um CLI de
+  assinatura de outro fornecedor. Chamar o harness oficial não modificado do Antigravity,
+  como ferramenta, subagent, ACP ou modo headless, fica para depois e só na forma da PD-62.
+  Esse chamado não lê o token OAuth nem usa o harness como proxy de modelo.
+- Cada card deste fluxo usa worktree próprio. A sessão única ordinária continua oferecendo
+  worktree, compartilhar o diretório ou voltar, conforme PD-08.
+- A revisão é de outra família de modelo, não da sessão que implementou e não do
+  orquestrador. Se essa família não estiver ligada por credencial permitida, o card pausa
+  e pergunta. A mesma família não revisa o próprio card no lugar dela.
+- A pessoa faz o merge. Deploy e flag ligada esperam uma ordem separada, cada uma com o
+  próprio ok. Concluir o card, ou mesmo o merge, não publica nem liga flag.
+- Reabrir quando a sessão local cumprir as três jornadas de PD-02. Até lá, não implementar
+  este fluxo.
+
+## PD-64 — Autoridade local que abre o pedido de aprovação
+
+**Data:** 3 de dezembro de 2026
+
+**Status:** a CLI, a TUI e cada conexão IPC verificada apresentam uma autoridade local antes
+da mutação. Isso não autentica clique, não impede outro peer do mesmo UID e não liga executor.
+
+- Cada pedido de aprovação guarda a autoridade local que o abriu. Aprovar ou negar exige essa
+  mesma autoridade. Outra emissão local, um id clonado ou um evento de modelo não consomem o
+  pedido.
+- A autoridade não é serializável e não se reconstrói de JSON do daemon. O frame não tem campo
+  de aprovação. A CLI e a TUI emitem a autoridade no próprio processo e a consultam antes de
+  enviar mutação de fila, sessão ou recovery. Cada conexão aceita no daemon emite outra
+  autoridade, na aceitação, e a consulta antes de aplicar essas mutações. `mint_local` no mesmo
+  processo ainda não prova que a pessoa clicou. Um peer do mesmo UID recebe autoridade própria.
+- O loop do provider e o executor futuro não recebem essa autoridade. Tool call continua dado.
+  `runtime.handle` chamado direto não passa pela conexão.

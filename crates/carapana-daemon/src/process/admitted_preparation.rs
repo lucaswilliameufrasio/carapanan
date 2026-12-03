@@ -5,7 +5,8 @@ use super::execution_approval::ReviewedSandboxSubject;
 use super::*;
 use carapana_core::{
     command_approval::{
-        ApprovalSubject, ApprovedProposal, CommandApprovalError, CommandProposal, ProposalApproval,
+        ApprovalSubject, ApprovedProposal, CommandApprovalError, CommandProposal,
+        OperatorAuthority, ProposalApproval,
     },
     trust::{TaskId, WorkspaceId},
 };
@@ -299,10 +300,11 @@ impl<'store, 'admission> AdmittedSandboxProposal<'store, 'admission> {
     }
     pub fn request_approval(
         &self,
+        authority: &OperatorAuthority,
         expires_at: u64,
         now: u64,
     ) -> Result<ProposalApproval<'_, Self>, CommandApprovalError> {
-        ProposalApproval::new(self, expires_at, now)
+        ProposalApproval::new(authority, self, expires_at, now)
     }
 
     /// Consume only after dropping approval controllers/tokens. Close payloads BEFORE accounting.
@@ -310,7 +312,8 @@ impl<'store, 'admission> AdmittedSandboxProposal<'store, 'admission> {
     ///
     /// ```compile_fail
     /// fn early(proposal: carapana_daemon::AdmittedSandboxProposal<'_, '_>) {
-    ///     let request = proposal.request_approval(20, 1).unwrap();
+    ///     let authority = carapana_core::command_approval::OperatorAuthority::mint_local();
+    ///     let request = proposal.request_approval(&authority, 20, 1).unwrap();
     ///     proposal.release();
     ///     let _still_reviewing = request.proposal();
     /// }

@@ -46,6 +46,8 @@ struct App {
     event_cursor: i64,
     event_has_more: bool,
     error: Option<String>,
+    /// Minted for this TUI process. It is not written into IPC requests.
+    operator: carapana_core::command_approval::LocalOperatorDesk,
 }
 
 const QUEUE_BROWSE_ITEM_BUDGET: usize = 1024 * 1024;
@@ -568,7 +570,29 @@ impl App {
             event_cursor: 0,
             event_has_more: false,
             error: None,
+            operator: carapana_core::command_approval::LocalOperatorDesk::mint(),
         }
+    }
+
+    /// Run `effect` while this TUI's approval request is still alive.
+    /// Empty scope still runs the effect. A rejected desk does not. Nothing is serialized.
+    fn with_operator<T>(
+        &mut self,
+        workspace: &str,
+        task: &str,
+        action: &'static str,
+        subject: &str,
+        effect: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, carapana_core::command_approval::LocalControlError> {
+        let operator = self.operator.clone();
+        carapana_core::command_approval::with_local_control(
+            &operator,
+            workspace,
+            task,
+            action,
+            subject,
+            || effect(self),
+        )
     }
 
     fn refresh(&mut self) {
@@ -872,14 +896,23 @@ impl App {
         }
         let session_id = snapshot.session_id.clone();
         let event_sequence = snapshot.event_sequence;
-        match ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::HibernateSession {
-                session_id: session_id.clone(),
-            }),
-        )
-        .map(|response| response.payload)
-        {
+        let response =
+            match self.with_operator(&session_id, "hibernate", "hibernate", &session_id, |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::HibernateSession {
+                        session_id: session_id.clone(),
+                    }),
+                )
+            }) {
+                Ok(response) => response,
+                Err(_) => {
+                    self.error =
+                        Some("local control rejected this confirmation; nothing was sent".into());
+                    return;
+                }
+            };
+        match response.map(|response| response.payload) {
             Ok(DaemonResponse::SessionHibernated {
                 session_id: returned_id,
             }) if returned_id == session_id => {
@@ -924,14 +957,22 @@ impl App {
         }
         let session_id = snapshot.session_id.clone();
         let event_sequence = snapshot.event_sequence;
-        match ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::WakeSession {
-                session_id: session_id.clone(),
-            }),
-        )
-        .map(|response| response.payload)
-        {
+        let response = match self.with_operator(&session_id, "wake", "wake", &session_id, |app| {
+            ipc_request(
+                &app.socket_path,
+                Envelope::new(DaemonRequest::WakeSession {
+                    session_id: session_id.clone(),
+                }),
+            )
+        }) {
+            Ok(response) => response,
+            Err(_) => {
+                self.error =
+                    Some("local control rejected this confirmation; nothing was sent".into());
+                return;
+            }
+        };
+        match response.map(|response| response.payload) {
             Ok(DaemonResponse::SessionWoken {
                 session_id: returned_id,
             }) if returned_id == session_id => {
@@ -1027,22 +1068,42 @@ impl App {
             DialogState::AcknowledgePath {
                 session_id,
                 path,
-                status: _,
+                status,
             } => {
+                let response = match self.with_operator(
+                    &session_id,
+                    "recovery-ack",
+                    "acknowledge-recovery",
+                    &path,
+                    |app| {
+                        ipc_request(
+                            &app.socket_path,
+                            Envelope::new(DaemonRequest::AcknowledgeRecoveryPath {
+                                session_id: session_id.clone(),
+                                path: path.clone(),
+                            }),
+                        )
+                    },
+                ) {
+                    Ok(response) => response,
+                    Err(_) => {
+                        self.error = Some(
+                            "local control rejected this confirmation; nothing was sent".into(),
+                        );
+                        self.dialog = DialogState::AcknowledgePath {
+                            session_id,
+                            path,
+                            status,
+                        };
+                        return;
+                    }
+                };
                 let recovery_sequence = self
                     .detail
                     .as_ref()
                     .filter(|snapshot| snapshot.session_id == session_id)
                     .map(|snapshot| snapshot.event_sequence);
-                match ipc_request(
-                    &self.socket_path,
-                    Envelope::new(DaemonRequest::AcknowledgeRecoveryPath {
-                        session_id: session_id.clone(),
-                        path: path.clone(),
-                    }),
-                )
-                .map(|response| response.payload)
-                {
+                match response.map(|response| response.payload) {
                     Ok(DaemonResponse::RecoveryPathAcknowledged {
                         path: returned_path,
                         ..
@@ -1071,19 +1132,35 @@ impl App {
                 }
             }
             DialogState::ConfirmResume { session_id } => {
+                let response = match self.with_operator(
+                    &session_id,
+                    "recovery-resume",
+                    "resume-recovered",
+                    &session_id,
+                    |app| {
+                        ipc_request(
+                            &app.socket_path,
+                            Envelope::new(DaemonRequest::ResumeRecovered {
+                                session_id: session_id.clone(),
+                            }),
+                        )
+                    },
+                ) {
+                    Ok(response) => response,
+                    Err(_) => {
+                        self.error = Some(
+                            "local control rejected this confirmation; nothing was sent".into(),
+                        );
+                        self.dialog = DialogState::ConfirmResume { session_id };
+                        return;
+                    }
+                };
                 let recovery_sequence = self
                     .detail
                     .as_ref()
                     .filter(|snapshot| snapshot.session_id == session_id)
                     .map(|snapshot| snapshot.event_sequence);
-                match ipc_request(
-                    &self.socket_path,
-                    Envelope::new(DaemonRequest::ResumeRecovered {
-                        session_id: session_id.clone(),
-                    }),
-                )
-                .map(|response| response.payload)
-                {
+                match response.map(|response| response.payload) {
                     Ok(DaemonResponse::RecoveryResumed {
                         session_id: returned_id,
                     }) if returned_id == session_id => {
@@ -1204,17 +1281,29 @@ impl App {
 
     fn submit_queue_edit(&mut self, draft: QueueEditDraft) {
         use carapana_protocol::QueueEditResult;
+        let session_id = draft.session_id.clone();
+        let message_id = draft.message_id.clone();
+        let response =
+            match self.with_operator(&session_id, "queue-edit", "edit", &message_id, |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::EditQueuedMessage {
+                        session_id: draft.session_id.clone(),
+                        message_id: draft.message_id.clone(),
+                        text: draft.text.clone(),
+                        selection: draft.selection.clone(),
+                        expected_sequence: draft.expected_sequence,
+                    }),
+                )
+            }) {
+                Ok(response) => response,
+                Err(_) => {
+                    self.error =
+                        Some("local control rejected this confirmation; nothing was sent".into());
+                    return;
+                }
+            };
         let from_pages = matches!(&self.queue_browse, QueueBrowse::Viewing { session_id, .. } if session_id == &draft.session_id);
-        let response = ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::EditQueuedMessage {
-                session_id: draft.session_id.clone(),
-                message_id: draft.message_id.clone(),
-                text: draft.text.clone(),
-                selection: draft.selection.clone(),
-                expected_sequence: draft.expected_sequence,
-            }),
-        );
         self.mark_queue_refresh(&draft.session_id, draft.expected_sequence);
         self.pause_reason = PauseReasonView::Stale;
         if from_pages {
@@ -1313,15 +1402,26 @@ impl App {
     }
 
     fn requeue_edited_draft(&mut self, draft: QueueEditDraft) {
-        let response = ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::EnqueueMessage {
-                session_id: draft.session_id.clone(),
-                text: draft.text.clone(),
-                selection: draft.selection.clone(),
-                origin: MessageOrigin::Tui,
-            }),
-        );
+        let session_id = draft.session_id.clone();
+        let response =
+            match self.with_operator(&session_id, "enqueue", "enqueue", &session_id, |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::EnqueueMessage {
+                        session_id: draft.session_id.clone(),
+                        text: draft.text.clone(),
+                        selection: draft.selection.clone(),
+                        origin: MessageOrigin::Tui,
+                    }),
+                )
+            }) {
+                Ok(response) => response,
+                Err(_) => {
+                    self.error =
+                        Some("local control rejected this confirmation; nothing was sent".into());
+                    return;
+                }
+            };
         self.mark_queue_refresh(&draft.session_id, draft.expected_sequence);
         self.pause_reason = PauseReasonView::Stale;
         match response.map(|response| response.payload) {
@@ -1389,17 +1489,33 @@ impl App {
         expected_sequence: i64,
     ) {
         use carapana_protocol::QueueMoveResult;
+        let moved_message_id = message_id.clone();
+        let response = match self.with_operator(
+            &session_id,
+            "queue-move",
+            "move",
+            &moved_message_id,
+            |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::MoveQueuedMessage {
+                        session_id: session_id.clone(),
+                        message_id,
+                        before_message_id,
+                        expected_sequence,
+                    }),
+                )
+            },
+        ) {
+            Ok(response) => response,
+            Err(_) => {
+                self.error =
+                    Some("local control rejected this confirmation; nothing was sent".into());
+                return;
+            }
+        };
         let from_pages = matches!(&self.queue_browse, QueueBrowse::Viewing { session_id: current, .. } | QueueBrowse::Oversized { session_id: current, .. } if current == &session_id);
         let previous_pause_reason = self.pause_reason;
-        let response = ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::MoveQueuedMessage {
-                session_id: session_id.clone(),
-                message_id,
-                before_message_id,
-                expected_sequence,
-            }),
-        );
         self.mark_queue_refresh(&session_id, expected_sequence);
         self.pause_reason = PauseReasonView::Stale;
         if from_pages {
@@ -1477,15 +1593,31 @@ impl App {
         expected_sequence: i64,
     ) {
         use carapana_protocol::QueueRemovalResult;
+        let removed_message_id = message_id.clone();
+        let response = match self.with_operator(
+            &session_id,
+            "queue-remove",
+            "remove",
+            &removed_message_id,
+            |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::RemoveQueuedMessage {
+                        session_id: session_id.clone(),
+                        message_id,
+                        expected_sequence,
+                    }),
+                )
+            },
+        ) {
+            Ok(response) => response,
+            Err(_) => {
+                self.error =
+                    Some("local control rejected this confirmation; nothing was sent".into());
+                return;
+            }
+        };
         let from_pages = matches!(&self.queue_browse, QueueBrowse::Viewing { session_id: current, .. } | QueueBrowse::Oversized { session_id: current, .. } if current == &session_id);
-        let response = ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::RemoveQueuedMessage {
-                session_id: session_id.clone(),
-                message_id,
-                expected_sequence,
-            }),
-        );
         self.mark_queue_refresh(&session_id, expected_sequence);
         self.pause_reason = PauseReasonView::Stale;
         if from_pages {
@@ -1567,15 +1699,32 @@ impl App {
             self.dialog = DialogState::CreateWorkspace { input: retry_input };
             return;
         };
+        let workspace = workspace_path.to_owned();
+        let sent_workspace = workspace.clone();
+        let response = match self.with_operator(
+            &workspace,
+            "create-session",
+            "create-session",
+            &workspace,
+            |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::CreateSession {
+                        workspace_path: sent_workspace,
+                    }),
+                )
+            },
+        ) {
+            Ok(response) => response,
+            Err(_) => {
+                self.error =
+                    Some("local control rejected this confirmation; nothing was sent".into());
+                self.dialog = DialogState::CreateWorkspace { input: retry_input };
+                return;
+            }
+        };
 
-        match ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::CreateSession {
-                workspace_path: workspace_path.to_owned(),
-            }),
-        )
-        .map(|response| response.payload)
-        {
+        match response.map(|response| response.payload) {
             Ok(DaemonResponse::SessionCreated { session_id }) if !session_id.trim().is_empty() => {
                 self.refresh();
                 if let Some(index) = self
@@ -2636,6 +2785,7 @@ impl App {
         };
         let retry_draft = draft.clone();
         let text_length = draft.text.len();
+        let scope_session = session_id.clone();
         let selection = Selection {
             profile: draft.profile.clone(),
             work,
@@ -2644,17 +2794,37 @@ impl App {
             model: draft.model.clone(),
             variant: draft.variant.clone(),
         };
-        match ipc_request(
-            &self.socket_path,
-            Envelope::new(DaemonRequest::EnqueueMessage {
-                session_id: session_id.clone(),
-                text: draft.text.clone(),
-                selection,
-                origin: MessageOrigin::Tui,
-            }),
-        )
-        .map(|response| response.payload)
-        {
+        let response = match self.with_operator(
+            &scope_session,
+            "enqueue",
+            "enqueue",
+            &scope_session,
+            |app| {
+                ipc_request(
+                    &app.socket_path,
+                    Envelope::new(DaemonRequest::EnqueueMessage {
+                        session_id: session_id.clone(),
+                        text: draft.text.clone(),
+                        selection,
+                        origin: MessageOrigin::Tui,
+                    }),
+                )
+            },
+        ) {
+            Ok(response) => response,
+            Err(_) => {
+                self.error =
+                    Some("local control rejected this confirmation; nothing was sent".into());
+                self.dialog = DialogState::QueueMessage {
+                    session_id,
+                    stage: QueueStage::Confirm,
+                    input: String::new(),
+                    draft: retry_draft,
+                };
+                return;
+            }
+        };
+        match response.map(|response| response.payload) {
             Ok(DaemonResponse::MessageQueued {
                 session_id: returned_id,
                 message_id,
@@ -4536,6 +4706,35 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     struct PrivateDir(PathBuf);
+
+    #[test]
+    fn tui_desk_is_not_approved_by_a_foreign_mint() {
+        use carapana_core::command_approval::{
+            ApprovalSubject, CommandApprovalError, CommandApprovalState, LocalControlProposal,
+            LocalOperatorDesk,
+        };
+        use std::path::Path;
+
+        let mut app = App::new(Path::new("synthetic.sock"));
+        let proposal =
+            LocalControlProposal::new("session-1", "queue-remove", "remove", "message-1").unwrap();
+        let mut request = app.operator.open(&proposal, 2, 1).unwrap();
+        let id = request.id();
+        let stranger = LocalOperatorDesk::mint();
+        assert!(matches!(
+            stranger.approve(&mut request, &id, proposal.workspace(), proposal.task(), 1),
+            Err(CommandApprovalError::UnauthenticatedOrigin)
+        ));
+        assert_eq!(request.state(), CommandApprovalState::Pending);
+        assert!(
+            app.with_operator("session-1", "queue-remove", "remove", "message-1", |_| ())
+                .is_ok()
+        );
+        assert!(
+            app.with_operator(" ", "queue-remove", "remove", " ", |_| ())
+                .is_ok()
+        );
+    }
 
     #[test]
     fn removal_id_pagination_preserves_combined_graphemes_and_repetition() {

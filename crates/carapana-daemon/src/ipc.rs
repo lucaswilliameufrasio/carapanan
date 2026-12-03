@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use carapana_core::command_approval::{LocalControlError, LocalOperatorDesk, with_local_control};
 use carapana_protocol::{
     DaemonErrorCode, DaemonRequest, DaemonResponse, Envelope, SessionSnapshot,
 };
@@ -287,6 +288,144 @@ impl IpcServer {
     }
 }
 
+struct LocalControlScope<'a> {
+    workspace: &'a str,
+    task: &'static str,
+    action: &'static str,
+    subject: &'a str,
+}
+
+/// Scope of an operator mutation. Message text is intentionally not part of the scope.
+fn local_control_scope(request: &DaemonRequest) -> Option<LocalControlScope<'_>> {
+    match request {
+        DaemonRequest::CreateSession { workspace_path } => Some(LocalControlScope {
+            workspace: workspace_path,
+            task: "create-session",
+            action: "create-session",
+            subject: workspace_path,
+        }),
+        DaemonRequest::EnqueueMessage { session_id, .. } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "enqueue",
+            action: "enqueue",
+            subject: session_id,
+        }),
+        DaemonRequest::RemoveQueuedMessage {
+            session_id,
+            message_id,
+            ..
+        } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "queue-remove",
+            action: "remove",
+            subject: message_id,
+        }),
+        DaemonRequest::MoveQueuedMessage {
+            session_id,
+            message_id,
+            ..
+        } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "queue-move",
+            action: "move",
+            subject: message_id,
+        }),
+        DaemonRequest::EditQueuedMessage {
+            session_id,
+            message_id,
+            ..
+        } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "queue-edit",
+            action: "edit",
+            subject: message_id,
+        }),
+        DaemonRequest::HibernateSession { session_id } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "hibernate",
+            action: "hibernate",
+            subject: session_id,
+        }),
+        DaemonRequest::WakeSession { session_id } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "wake",
+            action: "wake",
+            subject: session_id,
+        }),
+        DaemonRequest::AcknowledgeRecoveryPath { session_id, path } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "recovery-ack",
+            action: "acknowledge-recovery",
+            subject: path,
+        }),
+        DaemonRequest::ResumeRecovered { session_id } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "recovery-resume",
+            action: "resume-recovered",
+            subject: session_id,
+        }),
+        _ => None,
+    }
+}
+
+fn rejection_code(request: &DaemonRequest) -> DaemonErrorCode {
+    match request {
+        DaemonRequest::AcknowledgeRecoveryPath { .. } | DaemonRequest::ResumeRecovered { .. } => {
+            DaemonErrorCode::RecoveryBlocked
+        }
+        DaemonRequest::HibernateSession { .. } => DaemonErrorCode::HibernationBlocked,
+        DaemonRequest::WakeSession { .. } => DaemonErrorCode::SessionNotHibernated,
+        DaemonRequest::CreateSession { .. } => DaemonErrorCode::WorkspaceCreationRejected,
+        _ => DaemonErrorCode::InvalidQueuedMessage,
+    }
+}
+
+struct OwnedLocalControl {
+    workspace: String,
+    task: &'static str,
+    action: &'static str,
+    subject: String,
+    code: DaemonErrorCode,
+}
+
+/// Copy the mutation scope so the request itself can move into the effect.
+/// Message text is not copied.
+fn owned_local_control(request: &DaemonRequest) -> Option<OwnedLocalControl> {
+    let scope = local_control_scope(request)?;
+    Some(OwnedLocalControl {
+        workspace: scope.workspace.to_owned(),
+        task: scope.task,
+        action: scope.action,
+        subject: scope.subject.to_owned(),
+        code: rejection_code(request),
+    })
+}
+
+/// Run `effect` while this desk still holds the approval request.
+/// Non-mutations and empty scopes still run the effect. A rejected desk does not.
+/// The authority is the one minted for the connection, not a frame field.
+fn apply_with_local_control(
+    desk: &LocalOperatorDesk,
+    scope: Option<OwnedLocalControl>,
+    effect: impl FnOnce() -> Envelope<DaemonResponse>,
+) -> Envelope<DaemonResponse> {
+    let Some(scope) = scope else {
+        return effect();
+    };
+    let code = scope.code;
+    match with_local_control(
+        desk,
+        &scope.workspace,
+        scope.task,
+        scope.action,
+        &scope.subject,
+        effect,
+    ) {
+        Ok(response) => response,
+        Err(LocalControlError::Rejected) => Envelope::new(DaemonResponse::Error { code }),
+    }
+}
+
 fn handle_connection(
     stream: &mut UnixStream,
     runtime: &mut crate::DaemonRuntime,
@@ -295,7 +434,11 @@ fn handle_connection(
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
     let request: Envelope<DaemonRequest> = read_json_frame(stream)?;
     check_request_content(&request)?;
-    let response: Envelope<DaemonResponse> = runtime.handle(request);
+    // One-shot accepts mint a desk for this request only. It is not read from the frame
+    // and cannot approve a request opened by another connection.
+    let operator = LocalOperatorDesk::mint();
+    let scope = owned_local_control(&request.payload);
+    let response = apply_with_local_control(&operator, scope, || runtime.handle(request));
     write_checked_response(stream, &response)
 }
 
@@ -763,6 +906,8 @@ struct ClientConnection {
     did_work: bool,
     frame_started: Option<Instant>,
     write_started: Option<Instant>,
+    /// Minted when this verified local peer is accepted. Never decoded from a frame.
+    operator: LocalOperatorDesk,
 }
 
 impl ClientConnection {
@@ -782,6 +927,7 @@ impl ClientConnection {
             did_work: false,
             frame_started: Some(Instant::now()),
             write_started: None,
+            operator: LocalOperatorDesk::mint(),
         }
     }
 
@@ -881,6 +1027,16 @@ impl ClientConnection {
     }
 
     fn handle_request(
+        &mut self,
+        runtime: &mut crate::DaemonRuntime,
+        request: Envelope<DaemonRequest>,
+    ) -> Envelope<DaemonResponse> {
+        let operator = self.operator.clone();
+        let scope = owned_local_control(&request.payload);
+        apply_with_local_control(&operator, scope, || self.dispatch_request(runtime, request))
+    }
+
+    fn dispatch_request(
         &mut self,
         runtime: &mut crate::DaemonRuntime,
         request: Envelope<DaemonRequest>,
@@ -1163,6 +1319,75 @@ mod tests {
         thread,
         time::{Duration, SystemTime},
     };
+
+    #[test]
+    fn approval_is_not_a_daemon_request_and_a_connection_desk_is_not_transferable() {
+        use carapana_core::command_approval::ApprovalSubject;
+
+        let parsed =
+            serde_json::from_str::<DaemonRequest>(r#"{"type":"approve_proposal","id":"1"}"#);
+        assert!(parsed.is_err());
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let connection = super::ClientConnection::new(stream);
+        let proposal = carapana_core::command_approval::LocalControlProposal::new(
+            "session-1",
+            "queue-remove",
+            "remove",
+            "message-1",
+        )
+        .unwrap();
+        let mut request = connection.operator.open(&proposal, 2, 1).unwrap();
+        let id = request.id();
+        let stranger = carapana_core::command_approval::LocalOperatorDesk::mint();
+        assert!(matches!(
+            stranger.approve(&mut request, &id, proposal.workspace(), proposal.task(), 1,),
+            Err(carapana_core::command_approval::CommandApprovalError::UnauthenticatedOrigin)
+        ));
+        assert_eq!(
+            request.state(),
+            carapana_core::command_approval::CommandApprovalState::Pending
+        );
+        let mut ran = false;
+        let removal = DaemonRequest::RemoveQueuedMessage {
+            session_id: "session-1".into(),
+            message_id: "message-1".into(),
+            expected_sequence: 1,
+        };
+        let allowed = super::apply_with_local_control(
+            &connection.operator,
+            super::owned_local_control(&removal),
+            || {
+                ran = true;
+                Envelope::new(DaemonResponse::Error {
+                    code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+                })
+            },
+        );
+        assert!(ran);
+        assert!(matches!(
+            allowed.payload,
+            DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+        let mut empty_ran = false;
+        let empty_removal = DaemonRequest::RemoveQueuedMessage {
+            session_id: " ".into(),
+            message_id: " ".into(),
+            expected_sequence: 1,
+        };
+        super::apply_with_local_control(
+            &connection.operator,
+            super::owned_local_control(&empty_removal),
+            || {
+                empty_ran = true;
+                Envelope::new(DaemonResponse::Error {
+                    code: carapana_protocol::DaemonErrorCode::SessionNotFound,
+                })
+            },
+        );
+        assert!(empty_ran);
+    }
 
     #[test]
     fn event_pages_reject_invalid_sequences_and_cursors() {
