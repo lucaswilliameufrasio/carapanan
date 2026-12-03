@@ -364,6 +364,24 @@ fn local_control_scope(request: &DaemonRequest) -> Option<LocalControlScope<'_>>
             action: "resume-recovered",
             subject: session_id,
         }),
+        DaemonRequest::ConfirmProviderShare {
+            session_id,
+            provider,
+        } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "share-confirm",
+            action: "confirm-provider-share",
+            subject: provider,
+        }),
+        DaemonRequest::RevokeProviderShare {
+            session_id,
+            provider,
+        } => Some(LocalControlScope {
+            workspace: session_id,
+            task: "share-revoke",
+            action: "revoke-provider-share",
+            subject: provider,
+        }),
         _ => None,
     }
 }
@@ -376,6 +394,9 @@ fn rejection_code(request: &DaemonRequest) -> DaemonErrorCode {
         DaemonRequest::HibernateSession { .. } => DaemonErrorCode::HibernationBlocked,
         DaemonRequest::WakeSession { .. } => DaemonErrorCode::SessionNotHibernated,
         DaemonRequest::CreateSession { .. } => DaemonErrorCode::WorkspaceCreationRejected,
+        DaemonRequest::ConfirmProviderShare { .. } | DaemonRequest::RevokeProviderShare { .. } => {
+            DaemonErrorCode::ProviderShareRejected
+        }
         _ => DaemonErrorCode::InvalidQueuedMessage,
     }
 }
@@ -1197,7 +1218,10 @@ impl ClientConnection {
                 | DaemonRequest::ReviewWorkspace { .. }
                 | DaemonRequest::InspectPauseReason { .. }
                 | DaemonRequest::AcknowledgeRecoveryPath { .. }
-                | DaemonRequest::ResumeRecovered { .. }),
+                | DaemonRequest::ResumeRecovered { .. }
+                | DaemonRequest::ConfirmProviderShare { .. }
+                | DaemonRequest::RevokeProviderShare { .. }
+                | DaemonRequest::AssessQueuedTurn { .. }),
             ) => runtime.handle(Envelope::new(request)),
         }
     }

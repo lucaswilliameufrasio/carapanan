@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-03, revisão 12.
+- **Atualizado:** 2026-12-03, revisão 13.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2432,13 +2432,22 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   lê o texto: flag falsa não torna o conteúdo seguro. `finish_streamed_turn` acumula texto, conta
   tool call sem executar e, em cota, pausa. Yolo só recebe retomada automática quando o provider
   informa a espera; sem horário, a escolha fica com o operador. Autenticação inválida não vira cota.
-  Seis testes de `provider_turn` passaram com `TMPDIR=/var/tmp`. Nada disso é chamado pela sessão,
-  pela CLI, pela TUI nem pelo daemon, e nenhum pedido saiu da máquina.
-- **Próxima ação:** fazer a sessão chamar essa decisão antes de qualquer envio, com o marcador
-  estreito já existente e com o consentimento explícito no caminho CLI/TUI. Manter tool call como
-  dado. Não tratar ausência de marcador como conteúdo seguro. A validação do Mac e os workloads
-  representativos seguem com os responsáveis já indicados. Manter este arquivo porque o plano
-  amplo continua parcial.
+  Seis testes de `provider_turn` passaram com `TMPDIR=/var/tmp`. O daemon chama essa decisão só
+  depois do marcador e do consentimento, e descarta o pedido. A TUI não chama. Nenhum pedido saiu
+  da máquina.
+- **Verificado no daemon — decisão antes do envio, 2026-12-03:** a CLI
+  `confirm-provider-share` e `revoke-provider-share` gravam a permissão só na memória do daemon,
+  sob a autoridade local da conexão. `assess-queued-turn` consulta essa permissão e o marcador
+  já gravado na fila. Sem catálogo resolvido, a resposta é `provider_unavailable` e nenhum pedido
+  é montado. Com catálogo de teste, `decide_queued_turn` monta o pedido e o descarta. A resposta
+  não contém o texto. Reiniciar o daemon pelo mesmo banco pede a permissão de novo. Enfileirar
+  um bloco de chave privada PGP continua recusado. A TUI ainda não tem essa confirmação. Nada foi
+  enviado a um provider. Teste `queued_turn_requires_share_consent_and_drops_a_resolved_request`
+  passou com `TMPDIR=/var/tmp`.
+- **Próxima ação:** colocar a mesma confirmação na TUI e só então ligar um catálogo real ao
+  assessor, ainda sem enviar contexto de workspace. Manter tool call como dado. Ausência de
+  marcador não torna o conteúdo seguro. A validação do Mac e os workloads representativos seguem
+  com os responsáveis já indicados. Manter este arquivo porque o plano amplo continua parcial.
 
 Remover este registro somente quando o escopo acima estiver concluído e o resultado, evidências,
 decisões e limitações estiverem preservados nos documentos permanentes; não ao terminar uma fatia.

@@ -115,6 +115,8 @@ pub struct DaemonRuntime {
     registry: SessionRegistry,
     startup_recovered: Vec<PersistedSession>,
     attached_clients: HashMap<String, u64>,
+    /// Per-session share allowance. It is not stored, so a restart asks again.
+    share_consent: HashMap<String, carapana_core::provider_turn::SessionShareConsent>,
 }
 
 impl DaemonRuntime {
@@ -644,6 +646,27 @@ impl DaemonRuntime {
                     Err(code) => DaemonResponse::Error { code },
                 }
             }
+            DaemonRequest::ConfirmProviderShare {
+                session_id,
+                provider,
+            } => match self.confirm_provider_share(&session_id, &provider) {
+                Ok(()) => DaemonResponse::ProviderShareUpdated { session_id },
+                Err(code) => DaemonResponse::Error { code },
+            },
+            DaemonRequest::RevokeProviderShare {
+                session_id,
+                provider,
+            } => match self.revoke_provider_share(&session_id, &provider) {
+                Ok(()) => DaemonResponse::ProviderShareUpdated { session_id },
+                Err(code) => DaemonResponse::Error { code },
+            },
+            DaemonRequest::AssessQueuedTurn {
+                session_id,
+                message_id,
+            } => match self.decide_queued_turn(&session_id, &message_id, None) {
+                Ok(status) => DaemonResponse::QueuedTurnAssessment { status },
+                Err(code) => DaemonResponse::Error { code },
+            },
             DaemonRequest::Attach { .. } | DaemonRequest::Detach {} => DaemonResponse::Error {
                 code: DaemonErrorCode::ConnectionRequired,
             },
@@ -1102,8 +1125,127 @@ impl DaemonRuntime {
             registry,
             startup_recovered,
             attached_clients: HashMap::new(),
+            share_consent: HashMap::new(),
         })
     }
+
+    fn confirm_provider_share(
+        &mut self,
+        session_id: &str,
+        provider: &str,
+    ) -> Result<(), DaemonErrorCode> {
+        self.registry.get(session_id).map_err(|error| match error {
+            SessionStoreError::SessionNotFound => DaemonErrorCode::SessionNotFound,
+            _ => DaemonErrorCode::StorageUnavailable,
+        })?;
+        let consent = self.share_consent.entry(session_id.to_owned()).or_default();
+        if !consent.confirm(provider) {
+            return Err(DaemonErrorCode::ProviderShareRejected);
+        }
+        Ok(())
+    }
+
+    fn revoke_provider_share(
+        &mut self,
+        session_id: &str,
+        provider: &str,
+    ) -> Result<(), DaemonErrorCode> {
+        self.registry.get(session_id).map_err(|error| match error {
+            SessionStoreError::SessionNotFound => DaemonErrorCode::SessionNotFound,
+            _ => DaemonErrorCode::StorageUnavailable,
+        })?;
+        if let Some(consent) = self.share_consent.get_mut(session_id) {
+            consent.revoke(provider);
+        }
+        Ok(())
+    }
+
+    /// Scan the stored message, require this process's share allowance, then build a request
+    /// only when a catalog resolves the selection. The request is dropped here. Nothing is sent.
+    /// A missing catalog is not a scan of the text: the marker check above it already ran.
+    pub(crate) fn decide_queued_turn(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        catalog: Option<&carapana_core::provider::ProviderCatalog>,
+    ) -> Result<carapana_protocol::QueuedTurnStatus, DaemonErrorCode> {
+        use carapana_core::provider::{
+            ProviderMessage, ProviderMessageRole, SelectionResolutionError,
+        };
+        use carapana_core::provider_turn::{PrepareError, prepare_remote_turn};
+        use carapana_protocol::QueuedTurnStatus;
+
+        let session = self.registry.get(session_id).map_err(|error| match error {
+            SessionStoreError::SessionNotFound => DaemonErrorCode::SessionNotFound,
+            _ => DaemonErrorCode::StorageUnavailable,
+        })?;
+        let message = queued_message(&session, message_id);
+        let Some(message) = message else {
+            return Ok(QueuedTurnStatus::MessageNotQueued);
+        };
+        if carapana_storage::contains_private_key_pem_marker(message.text.as_bytes()) {
+            return Ok(QueuedTurnStatus::SensitiveMarker);
+        }
+        let Some(consent) = self.share_consent.get(session_id) else {
+            return Ok(QueuedTurnStatus::NeedsConfirmation);
+        };
+        if !consent.allows(&message.selection.provider) {
+            return Ok(QueuedTurnStatus::NeedsConfirmation);
+        }
+        let Some(catalog) = catalog else {
+            return Ok(QueuedTurnStatus::ProviderUnavailable);
+        };
+        let selection = match catalog.resolve(&message.selection) {
+            Ok(selection) => selection,
+            Err(SelectionResolutionError::ProviderUnavailable) => {
+                return Ok(QueuedTurnStatus::ProviderUnavailable);
+            }
+            Err(SelectionResolutionError::ModelUnavailable) => {
+                return Ok(QueuedTurnStatus::ModelUnavailable);
+            }
+            Err(SelectionResolutionError::VariantUnsupported) => {
+                return Ok(QueuedTurnStatus::VariantUnsupported);
+            }
+        };
+        let request = prepare_remote_turn(
+            consent,
+            &message.selection.provider,
+            selection,
+            vec![ProviderMessage {
+                role: ProviderMessageRole::User,
+                content: message.text.clone(),
+            }],
+            false,
+        );
+        match request {
+            Ok(request) => {
+                drop(request);
+                Ok(QueuedTurnStatus::Ready)
+            }
+            Err(PrepareError::NeedsConfirmation) => Ok(QueuedTurnStatus::NeedsConfirmation),
+            Err(PrepareError::SensitiveMarker) => Ok(QueuedTurnStatus::SensitiveMarker),
+            Err(
+                PrepareError::EmptyProvider
+                | PrepareError::ProviderMismatch
+                | PrepareError::EmptyMessages,
+            ) => Ok(QueuedTurnStatus::ProviderUnavailable),
+        }
+    }
+}
+
+fn queued_message<'a>(
+    session: &'a PersistedSession,
+    message_id: &str,
+) -> Option<&'a carapana_protocol::QueuedMessage> {
+    if let Some(message) = session.active_message.as_ref()
+        && message.id == message_id
+    {
+        return Some(message);
+    }
+    session
+        .queued_messages
+        .iter()
+        .find(|message| message.id == message_id)
 }
 
 fn queue_edit_event(event: StoredSessionEvent) -> Option<carapana_protocol::QueueEditEvent> {
@@ -1550,6 +1692,117 @@ mod tests {
                 variant: "default".into(),
             },
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_turn_requires_share_consent_and_drops_a_resolved_request() {
+        use carapana_core::provider::{
+            ModelCapabilities, ModelDescriptor, ProviderCatalog, ProviderDescriptor,
+            VariantDescriptor,
+        };
+        use carapana_protocol::QueuedTurnStatus;
+
+        let directory = TestDirectory::new();
+        let workspace = directory.0.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
+        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
+            workspace_path: workspace.to_str().unwrap().to_owned(),
+        }));
+        let DaemonResponse::SessionCreated { session_id } = created.payload else {
+            panic!("session was not created");
+        };
+        let prompt = "fix the failing test";
+        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
+            session_id: session_id.clone(),
+            text: prompt.into(),
+            selection: Selection {
+                profile: "ask".into(),
+                work: WorkMode::Execute,
+                autonomy: Autonomy::Ask,
+                provider: "mock".into(),
+                model: "mock-model".into(),
+                variant: "default".into(),
+            },
+            origin: MessageOrigin::Cli,
+        }));
+        let DaemonResponse::MessageQueued { message_id, .. } = queued.payload else {
+            panic!("message was not queued");
+        };
+        let catalog = ProviderCatalog::new([ProviderDescriptor {
+            id: "mock".into(),
+            models: vec![ModelDescriptor {
+                id: "mock-model".into(),
+                variants: vec![VariantDescriptor {
+                    id: "default".into(),
+                    capabilities: ModelCapabilities {
+                        streaming: true,
+                        cancellation: true,
+                        tool_calling: false,
+                    },
+                }],
+            }],
+        }])
+        .unwrap();
+
+        let blocked = runtime
+            .decide_queued_turn(&session_id, &message_id, Some(&catalog))
+            .unwrap();
+        assert_eq!(blocked, QueuedTurnStatus::NeedsConfirmation);
+
+        runtime.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
+            session_id: session_id.clone(),
+            provider: "mock".into(),
+        }));
+        let without_catalog = runtime
+            .decide_queued_turn(&session_id, &message_id, None)
+            .unwrap();
+        assert_eq!(without_catalog, QueuedTurnStatus::ProviderUnavailable);
+        let ready = runtime
+            .decide_queued_turn(&session_id, &message_id, Some(&catalog))
+            .unwrap();
+        assert_eq!(ready, QueuedTurnStatus::Ready);
+        let assessment = runtime.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+        }));
+        let encoded = serde_json::to_string(&assessment).unwrap();
+        assert!(!encoded.contains(prompt));
+        assert!(matches!(
+            assessment.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::ProviderUnavailable,
+            }
+        ));
+
+        let marked = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
+            session_id: session_id.clone(),
+            text: "-----BEGIN PGP PRIVATE KEY BLOCK-----".into(),
+            selection: Selection {
+                profile: "ask".into(),
+                work: WorkMode::Execute,
+                autonomy: Autonomy::Ask,
+                provider: "mock".into(),
+                model: "mock-model".into(),
+                variant: "default".into(),
+            },
+            origin: MessageOrigin::Cli,
+        }));
+        assert!(matches!(
+            marked.payload,
+            DaemonResponse::Error {
+                code: DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+
+        let reopened = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 11).unwrap();
+        assert_eq!(
+            reopened
+                .decide_queued_turn(&session_id, &message_id, Some(&catalog))
+                .unwrap(),
+            QueuedTurnStatus::NeedsConfirmation
+        );
     }
 
     #[cfg(unix)]

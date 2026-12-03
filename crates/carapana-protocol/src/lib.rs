@@ -261,6 +261,21 @@ pub enum DaemonRequest {
     ResumeRecovered {
         session_id: String,
     },
+    /// Record that this session may later share context with one provider. This sends nothing.
+    ConfirmProviderShare {
+        session_id: String,
+        provider: String,
+    },
+    /// Forget that allowance. This sends nothing.
+    RevokeProviderShare {
+        session_id: String,
+        provider: String,
+    },
+    /// Decide whether one queued message could be sent. The response has no message text.
+    AssessQueuedTurn {
+        session_id: String,
+        message_id: String,
+    },
     Attach {
         session_id: String,
     },
@@ -305,6 +320,9 @@ impl fmt::Debug for DaemonRequest {
             Self::InspectPauseReason { .. } => "InspectPauseReason",
             Self::AcknowledgeRecoveryPath { .. } => "AcknowledgeRecoveryPath",
             Self::ResumeRecovered { .. } => "ResumeRecovered",
+            Self::ConfirmProviderShare { .. } => "ConfirmProviderShare",
+            Self::RevokeProviderShare { .. } => "RevokeProviderShare",
+            Self::AssessQueuedTurn { .. } => "AssessQueuedTurn",
             Self::Attach { .. } => "Attach",
             Self::EventsAfter { .. } => "EventsAfter",
             Self::EventsAfterWithQueueChanges { .. } => "EventsAfterWithQueueChanges",
@@ -572,6 +590,21 @@ pub enum DaemonErrorCode {
     InvalidQueuedMessage,
     HibernationBlocked,
     SessionNotHibernated,
+    ProviderShareRejected,
+}
+
+/// Content-free result of deciding whether a queued message could leave the machine.
+/// `Ready` means a request was built and discarded. It does not mean anything was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedTurnStatus {
+    NeedsConfirmation,
+    SensitiveMarker,
+    MessageNotQueued,
+    ProviderUnavailable,
+    ModelUnavailable,
+    VariantUnsupported,
+    Ready,
 }
 
 /// Response envelope payload. Attachment returns the full session snapshot; IPC errors
@@ -636,6 +669,12 @@ pub enum DaemonResponse {
     },
     RecoveryResumed {
         session_id: String,
+    },
+    ProviderShareUpdated {
+        session_id: String,
+    },
+    QueuedTurnAssessment {
+        status: QueuedTurnStatus,
     },
     Events {
         batch: Box<SessionEventBatch>,

@@ -206,6 +206,21 @@ enum Commands {
         #[arg(long)]
         events_after: Option<i64>,
     },
+    /// Allow this session to share later context with one provider. Nothing is sent.
+    ConfirmProviderShare {
+        session_id: String,
+        provider: String,
+    },
+    /// Forget that allowance for one provider. Nothing is sent.
+    RevokeProviderShare {
+        session_id: String,
+        provider: String,
+    },
+    /// Decide whether one queued message could be sent. The text is not printed.
+    AssessQueuedTurn {
+        session_id: String,
+        message_id: String,
+    },
     /// Inspect the persisted pause reason and event sequence without changing the session.
     PauseReason {
         session_id: String,
@@ -1265,6 +1280,145 @@ fn run_client(
                 output,
                 "Recovery resumed for {session_id}. No provider or tools were started."
             )?;
+        }
+        Commands::ConfirmProviderShare {
+            session_id,
+            provider,
+        } => {
+            if carapana_storage::contains_private_key_pem_marker(provider.as_bytes()) {
+                return Err("provider id contains protected content; nothing was sent".into());
+            }
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "share-confirm",
+                "confirm-provider-share",
+                &provider,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::ConfirmProviderShare {
+                            session_id: session_id.clone(),
+                            provider: provider.clone(),
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "provider share confirmation failed; nothing was sent")?;
+            match response.payload {
+                DaemonResponse::ProviderShareUpdated {
+                    session_id: returned_id,
+                } if returned_id == session_id => {
+                    writeln!(
+                        output,
+                        "Session {} may share later context with {}. Nothing was sent.",
+                        terminal_field(&returned_id),
+                        terminal_field(&provider)
+                    )?;
+                }
+                DaemonResponse::Error { code } => {
+                    return Err(format!(
+                        "daemon reported provider share error: {code:?}; nothing was sent"
+                    )
+                    .into());
+                }
+                _ => {
+                    return Err("incompatible provider share response; nothing was sent".into());
+                }
+            }
+        }
+        Commands::RevokeProviderShare {
+            session_id,
+            provider,
+        } => {
+            if carapana_storage::contains_private_key_pem_marker(provider.as_bytes()) {
+                return Err("provider id contains protected content; nothing was changed".into());
+            }
+            let response = operator_effect(
+                &operator,
+                &session_id,
+                "share-revoke",
+                "revoke-provider-share",
+                &provider,
+                || {
+                    ipc_request(
+                        path,
+                        Envelope::new(DaemonRequest::RevokeProviderShare {
+                            session_id: session_id.clone(),
+                            provider: provider.clone(),
+                        }),
+                    )
+                },
+            )?
+            .map_err(|_| "provider share revocation failed; outcome may be uncertain")?;
+            match response.payload {
+                DaemonResponse::ProviderShareUpdated {
+                    session_id: returned_id,
+                } if returned_id == session_id => {
+                    writeln!(
+                        output,
+                        "Session {} will ask again before sharing context with {}. Nothing was sent.",
+                        terminal_field(&returned_id),
+                        terminal_field(&provider)
+                    )?;
+                }
+                DaemonResponse::Error { code } => {
+                    return Err(format!(
+                        "daemon reported provider share revocation error: {code:?}"
+                    )
+                    .into());
+                }
+                _ => return Err("incompatible provider share revocation response".into()),
+            }
+        }
+        Commands::AssessQueuedTurn {
+            session_id,
+            message_id,
+        } => {
+            let response = ipc_request(
+                path,
+                Envelope::new(DaemonRequest::AssessQueuedTurn {
+                    session_id: session_id.clone(),
+                    message_id,
+                }),
+            )
+            .map_err(|_| "queued turn assessment failed; nothing was sent")?;
+            let status = match response.payload {
+                DaemonResponse::QueuedTurnAssessment { status } => status,
+                DaemonResponse::Error { code } => {
+                    return Err(format!(
+                        "daemon reported queued turn assessment error: {code:?}; nothing was sent"
+                    )
+                    .into());
+                }
+                _ => {
+                    return Err("incompatible queued turn assessment; nothing was sent".into());
+                }
+            };
+            let sentence = match status {
+                carapana_protocol::QueuedTurnStatus::NeedsConfirmation => {
+                    "This provider is not allowed for this session yet. Nothing was sent."
+                }
+                carapana_protocol::QueuedTurnStatus::SensitiveMarker => {
+                    "The queued message contains a blocked marker. Nothing was sent."
+                }
+                carapana_protocol::QueuedTurnStatus::MessageNotQueued => {
+                    "That message is not queued. Nothing was sent."
+                }
+                carapana_protocol::QueuedTurnStatus::ProviderUnavailable => {
+                    "No resolved provider catalog is available. Nothing was sent."
+                }
+                carapana_protocol::QueuedTurnStatus::ModelUnavailable => {
+                    "The saved model is unavailable. Nothing was sent."
+                }
+                carapana_protocol::QueuedTurnStatus::VariantUnsupported => {
+                    "The saved variant is unsupported. Nothing was sent."
+                }
+                carapana_protocol::QueuedTurnStatus::Ready => {
+                    "A request was allowed and discarded. Nothing was sent."
+                }
+            };
+            writeln!(output, "{sentence}")?;
         }
         Commands::Show {
             session_id,
