@@ -382,6 +382,12 @@ fn local_control_scope(request: &DaemonRequest) -> Option<LocalControlScope<'_>>
             action: "revoke-provider-share",
             subject: provider,
         }),
+        DaemonRequest::InstallChatGptCatalog { .. } => Some(LocalControlScope {
+            workspace: "chatgpt",
+            task: "install-catalog",
+            action: "install-chatgpt-catalog",
+            subject: "chatgpt",
+        }),
         _ => None,
     }
 }
@@ -397,6 +403,7 @@ fn rejection_code(request: &DaemonRequest) -> DaemonErrorCode {
         DaemonRequest::ConfirmProviderShare { .. } | DaemonRequest::RevokeProviderShare { .. } => {
             DaemonErrorCode::ProviderShareRejected
         }
+        DaemonRequest::InstallChatGptCatalog { .. } => DaemonErrorCode::CatalogRejected,
         _ => DaemonErrorCode::InvalidQueuedMessage,
     }
 }
@@ -1221,7 +1228,8 @@ impl ClientConnection {
                 | DaemonRequest::ResumeRecovered { .. }
                 | DaemonRequest::ConfirmProviderShare { .. }
                 | DaemonRequest::RevokeProviderShare { .. }
-                | DaemonRequest::AssessQueuedTurn { .. }),
+                | DaemonRequest::AssessQueuedTurn { .. }
+                | DaemonRequest::InstallChatGptCatalog { .. }),
             ) => runtime.handle(Envelope::new(request)),
         }
     }

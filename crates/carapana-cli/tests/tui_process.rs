@@ -7,9 +7,43 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
+
+struct PtyGate {
+    available: Mutex<usize>,
+    wake: Condvar,
+}
+
+static PTY_GATE: PtyGate = PtyGate {
+    available: Mutex::new(4),
+    wake: Condvar::new(),
+};
+
+struct PtyPermit;
+
+impl PtyPermit {
+    fn acquire() -> Self {
+        let mut available = PTY_GATE.available.lock().expect("pty gate");
+        while *available == 0 {
+            available = PTY_GATE.wake.wait(available).expect("pty gate");
+        }
+        *available -= 1;
+        Self
+    }
+}
+
+impl Drop for PtyPermit {
+    fn drop(&mut self) {
+        let mut available = PTY_GATE.available.lock().expect("pty gate");
+        *available += 1;
+        PTY_GATE.wake.notify_one();
+    }
+}
 
 struct PrivateDir(PathBuf);
 
@@ -133,6 +167,7 @@ fn should_reconcile_lost_hibernation_response_in_a_real_terminal() {
 }
 
 fn run_tui_process(mode: &str) {
+    let _permit = PtyPermit::acquire();
     let directory = PrivateDir::new();
     let data_home = directory.0.join("xdg");
     let carapana_data = data_home.join("carapana");

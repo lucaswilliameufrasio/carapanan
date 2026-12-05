@@ -269,6 +269,11 @@ enum ChatGptCommands {
         #[arg(long, value_name = "CLIENT_ID")]
         client_id: String,
     },
+    /// Install that account's model list for later assessment. No session text is sent.
+    InstallCatalog {
+        #[arg(long, value_name = "CLIENT_ID")]
+        client_id: String,
+    },
     /// Send one fixed synthetic prompt to the selected model; no session or workspace context is sent.
     SmokeTest {
         #[arg(long, value_name = "CLIENT_ID")]
@@ -1395,30 +1400,7 @@ fn run_client(
                     return Err("incompatible queued turn assessment; nothing was sent".into());
                 }
             };
-            let sentence = match status {
-                carapana_protocol::QueuedTurnStatus::NeedsConfirmation => {
-                    "This provider is not allowed for this session yet. Nothing was sent."
-                }
-                carapana_protocol::QueuedTurnStatus::SensitiveMarker => {
-                    "The queued message contains a blocked marker. Nothing was sent."
-                }
-                carapana_protocol::QueuedTurnStatus::MessageNotQueued => {
-                    "That message is not queued. Nothing was sent."
-                }
-                carapana_protocol::QueuedTurnStatus::ProviderUnavailable => {
-                    "No resolved provider catalog is available. Nothing was sent."
-                }
-                carapana_protocol::QueuedTurnStatus::ModelUnavailable => {
-                    "The saved model is unavailable. Nothing was sent."
-                }
-                carapana_protocol::QueuedTurnStatus::VariantUnsupported => {
-                    "The saved variant is unsupported. Nothing was sent."
-                }
-                carapana_protocol::QueuedTurnStatus::Ready => {
-                    "A request was allowed and discarded. Nothing was sent."
-                }
-            };
-            writeln!(output, "{sentence}")?;
+            writeln!(output, "{}", tui::queued_turn_assessment_sentence(status))?;
         }
         Commands::Show {
             session_id,
@@ -1574,6 +1556,66 @@ fn run_chatgpt(command: ChatGptCommands, output: &mut impl Write) -> Result<(), 
             } else {
                 for model in models {
                     writeln!(output, "{}\t{}", model.slug, model.display_name)?;
+                }
+            }
+        }
+        ChatGptCommands::InstallCatalog { client_id } => {
+            #[cfg(not(unix))]
+            {
+                let _ = client_id;
+                return Err("installing a ChatGPT catalog requires the local Unix daemon".into());
+            }
+            #[cfg(unix)]
+            {
+                let account = load_fresh_account(&client_id)?;
+                let provider = ChatGptProvider::new(account)
+                    .map_err(|error| provider_error("could not initialize ChatGPT", error))?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let descriptor = runtime
+                    .block_on(provider.catalog(CancellationToken::new()))
+                    .map_err(|error| provider_error("model listing failed", error))?;
+                let models = descriptor
+                    .models
+                    .iter()
+                    .map(|model| model.id.clone())
+                    .collect::<Vec<_>>();
+                let operator = carapana_core::command_approval::LocalOperatorDesk::mint();
+                let path = socket_path()?;
+                let response = operator_effect(
+                    &operator,
+                    "chatgpt",
+                    "install-catalog",
+                    "install-chatgpt-catalog",
+                    "chatgpt",
+                    || {
+                        ipc_request(
+                            &path,
+                            Envelope::new(DaemonRequest::InstallChatGptCatalog { models }),
+                        )
+                    },
+                )?
+                .map_err(|_| "catalog install failed; no session context was sent")?;
+                match response.payload {
+                    DaemonResponse::ChatGptCatalogInstalled { model_count } => {
+                        writeln!(
+                            output,
+                            "Installed {model_count} ChatGPT models for assessment. No session context was sent."
+                        )?;
+                    }
+                    DaemonResponse::Error { code } => {
+                        return Err(format!(
+                            "daemon rejected the ChatGPT catalog: {code:?}; no session context was sent"
+                        )
+                        .into());
+                    }
+                    _ => {
+                        return Err(
+                            "incompatible catalog install response; no session context was sent"
+                                .into(),
+                        );
+                    }
                 }
             }
         }

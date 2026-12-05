@@ -117,6 +117,8 @@ pub struct DaemonRuntime {
     attached_clients: HashMap<String, u64>,
     /// Per-session share allowance. It is not stored, so a restart asks again.
     share_consent: HashMap<String, carapana_core::provider_turn::SessionShareConsent>,
+    /// Model list used to resolve an assessment. It is not stored and never starts a request.
+    provider_catalog: carapana_core::provider::ProviderCatalog,
 }
 
 impl DaemonRuntime {
@@ -663,10 +665,20 @@ impl DaemonRuntime {
             DaemonRequest::AssessQueuedTurn {
                 session_id,
                 message_id,
-            } => match self.decide_queued_turn(&session_id, &message_id, None) {
+            } => match self.decide_queued_turn(
+                &session_id,
+                &message_id,
+                Some(&self.provider_catalog),
+            ) {
                 Ok(status) => DaemonResponse::QueuedTurnAssessment { status },
                 Err(code) => DaemonResponse::Error { code },
             },
+            DaemonRequest::InstallChatGptCatalog { models } => {
+                match self.install_chatgpt_catalog(&models) {
+                    Ok(model_count) => DaemonResponse::ChatGptCatalogInstalled { model_count },
+                    Err(code) => DaemonResponse::Error { code },
+                }
+            }
             DaemonRequest::Attach { .. } | DaemonRequest::Detach {} => DaemonResponse::Error {
                 code: DaemonErrorCode::ConnectionRequired,
             },
@@ -1126,7 +1138,47 @@ impl DaemonRuntime {
             startup_recovered,
             attached_clients: HashMap::new(),
             share_consent: HashMap::new(),
+            provider_catalog: carapana_core::provider::ProviderCatalog::default(),
         })
+    }
+
+    fn install_chatgpt_catalog(&mut self, models: &[String]) -> Result<u64, DaemonErrorCode> {
+        use carapana_core::provider::{
+            ModelCapabilities, ModelDescriptor, ProviderCatalog, ProviderDescriptor,
+            VariantDescriptor,
+        };
+        const MAX_MODELS: usize = 128;
+        if models.is_empty() || models.len() > MAX_MODELS {
+            return Err(DaemonErrorCode::CatalogRejected);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut descriptors = Vec::with_capacity(models.len());
+        for model in models {
+            if model.trim().is_empty()
+                || model.len() > MAX_SELECTION_FIELD_BYTES
+                || !seen.insert(model.as_str())
+                || carapana_storage::contains_private_key_pem_marker(model.as_bytes())
+            {
+                return Err(DaemonErrorCode::CatalogRejected);
+            }
+            descriptors.push(ModelDescriptor {
+                id: model.clone(),
+                variants: vec![VariantDescriptor {
+                    id: "default".into(),
+                    capabilities: ModelCapabilities {
+                        streaming: true,
+                        cancellation: true,
+                        tool_calling: false,
+                    },
+                }],
+            });
+        }
+        self.provider_catalog = ProviderCatalog::new([ProviderDescriptor {
+            id: "chatgpt".into(),
+            models: descriptors,
+        }])
+        .map_err(|_| DaemonErrorCode::CatalogRejected)?;
+        u64::try_from(models.len()).map_err(|_| DaemonErrorCode::CatalogRejected)
     }
 
     fn confirm_provider_share(
@@ -1803,6 +1855,110 @@ mod tests {
                 .unwrap(),
             QueuedTurnStatus::NeedsConfirmation
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_chatgpt_catalog_resolves_a_turn_and_discards_it() {
+        use carapana_protocol::QueuedTurnStatus;
+
+        let directory = TestDirectory::new();
+        let workspace = directory.0.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
+        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
+            workspace_path: workspace.to_str().unwrap().to_owned(),
+        }));
+        let DaemonResponse::SessionCreated { session_id } = created.payload else {
+            panic!("session was not created");
+        };
+        let prompt = "workspace context that must stay local";
+        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
+            session_id: session_id.clone(),
+            text: prompt.into(),
+            selection: Selection {
+                profile: "ask".into(),
+                work: WorkMode::Execute,
+                autonomy: Autonomy::Ask,
+                provider: "chatgpt".into(),
+                model: "gpt-test".into(),
+                variant: "default".into(),
+            },
+            origin: MessageOrigin::Cli,
+        }));
+        let DaemonResponse::MessageQueued { message_id, .. } = queued.payload else {
+            panic!("message was not queued");
+        };
+        runtime.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
+            session_id: session_id.clone(),
+            provider: "chatgpt".into(),
+        }));
+        let before = runtime.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+        }));
+        assert!(matches!(
+            before.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::ProviderUnavailable,
+            }
+        ));
+
+        let installed = runtime.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
+            models: vec!["gpt-test".into()],
+        }));
+        assert!(matches!(
+            installed.payload,
+            DaemonResponse::ChatGptCatalogInstalled { model_count: 1 }
+        ));
+        let duplicate = runtime.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
+            models: vec!["gpt-test".into(), "gpt-test".into()],
+        }));
+        assert!(matches!(
+            duplicate.payload,
+            DaemonResponse::Error {
+                code: DaemonErrorCode::CatalogRejected,
+            }
+        ));
+        let marked = runtime.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
+            models: vec!["-----BEGIN PGP PRIVATE KEY BLOCK-----".into()],
+        }));
+        assert!(matches!(
+            marked.payload,
+            DaemonResponse::Error {
+                code: DaemonErrorCode::CatalogRejected,
+            }
+        ));
+
+        let assessment = runtime.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+        }));
+        let encoded = serde_json::to_string(&assessment).unwrap();
+        assert!(!encoded.contains(prompt));
+        assert!(!encoded.contains("tool_calling"));
+        assert!(matches!(
+            assessment.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::Ready,
+            }
+        ));
+
+        let mut reopened = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 11).unwrap();
+        reopened.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
+            session_id: session_id.clone(),
+            provider: "chatgpt".into(),
+        }));
+        let forgotten = reopened.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
+            session_id,
+            message_id,
+        }));
+        assert!(matches!(
+            forgotten.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::ProviderUnavailable,
+            }
+        ));
     }
 
     #[cfg(unix)]

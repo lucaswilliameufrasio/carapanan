@@ -276,6 +276,10 @@ pub enum DaemonRequest {
         session_id: String,
         message_id: String,
     },
+    /// Replace the in-memory ChatGPT model list used for assessment. This sends no session text.
+    InstallChatGptCatalog {
+        models: Vec<String>,
+    },
     Attach {
         session_id: String,
     },
@@ -323,6 +327,7 @@ impl fmt::Debug for DaemonRequest {
             Self::ConfirmProviderShare { .. } => "ConfirmProviderShare",
             Self::RevokeProviderShare { .. } => "RevokeProviderShare",
             Self::AssessQueuedTurn { .. } => "AssessQueuedTurn",
+            Self::InstallChatGptCatalog { .. } => "InstallChatGptCatalog",
             Self::Attach { .. } => "Attach",
             Self::EventsAfter { .. } => "EventsAfter",
             Self::EventsAfterWithQueueChanges { .. } => "EventsAfterWithQueueChanges",
@@ -591,6 +596,7 @@ pub enum DaemonErrorCode {
     HibernationBlocked,
     SessionNotHibernated,
     ProviderShareRejected,
+    CatalogRejected,
 }
 
 /// Content-free result of deciding whether a queued message could leave the machine.
@@ -675,6 +681,9 @@ pub enum DaemonResponse {
     },
     QueuedTurnAssessment {
         status: QueuedTurnStatus,
+    },
+    ChatGptCatalogInstalled {
+        model_count: u64,
     },
     Events {
         batch: Box<SessionEventBatch>,

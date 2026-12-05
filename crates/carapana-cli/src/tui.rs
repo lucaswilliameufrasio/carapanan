@@ -10,8 +10,8 @@ use carapana_protocol::{
     AttentionItem, Autonomy, DaemonRequest, DaemonResponse, DaemonSessionEvent, Envelope,
     MAX_QUEUED_MESSAGE_BYTES, MAX_SELECTION_FIELD_BYTES, MAX_WORKSPACE_PATH_BYTES, MessageOrigin,
     Outcome, PauseOutcomeEvent, PauseOutcomeEventRecord, QueueAwareEvent, QueueEditEvent,
-    QueueEditEventRecord, QueueMoveEvent, Selection, SessionEventRecord, SessionSnapshot,
-    SessionSummary, WorkMode, WorkspaceFileReview, WorkspaceFileReviewStatus,
+    QueueEditEventRecord, QueueMoveEvent, QueuedTurnStatus, Selection, SessionEventRecord,
+    SessionSnapshot, SessionSummary, WorkMode, WorkspaceFileReview, WorkspaceFileReviewStatus,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -945,19 +945,7 @@ impl App {
                 session_id: returned_id,
             }) if returned_id == session_id => {
                 self.error = None;
-                self.notice = Some(if revoke {
-                    format!(
-                        "Session {} will ask again before sharing context with {}. Nothing was sent.",
-                        super::terminal_field(&returned_id),
-                        super::terminal_field(&provider)
-                    )
-                } else {
-                    format!(
-                        "Session {} may share later context with {}. Nothing was sent.",
-                        super::terminal_field(&returned_id),
-                        super::terminal_field(&provider)
-                    )
-                });
+                self.notice = Some(self.provider_share_assessment(&session_id, &provider, revoke));
             }
             Ok(DaemonResponse::Error { code }) => {
                 self.error = Some(format!(
@@ -970,6 +958,51 @@ impl App {
                 );
             }
         }
+    }
+
+    fn provider_share_assessment(&self, session_id: &str, provider: &str, revoke: bool) -> String {
+        let Some(message_id) = self.share_message_id(session_id, provider) else {
+            return if revoke {
+                "The allowance was forgotten, but the queued message could not be assessed. Nothing was sent.".into()
+            } else {
+                "The allowance was recorded, but the queued message could not be assessed. Nothing was sent.".into()
+            };
+        };
+        let response = ipc_request(
+            &self.socket_path,
+            Envelope::new(DaemonRequest::AssessQueuedTurn {
+                session_id: session_id.to_owned(),
+                message_id,
+            }),
+        );
+        match response {
+            Ok(response) => match response.payload {
+                DaemonResponse::QueuedTurnAssessment { status } => {
+                    queued_turn_assessment_sentence(status).to_owned()
+                }
+                DaemonResponse::Error { code } => format!(
+                    "provider share was updated, but assessment failed: {code:?}; nothing was sent"
+                ),
+                _ => "provider share was updated, but assessment was uncertain; nothing was sent"
+                    .into(),
+            },
+            Err(_) => "provider share was updated, but assessment failed; nothing was sent".into(),
+        }
+    }
+
+    fn share_message_id(&self, session_id: &str, provider: &str) -> Option<String> {
+        let snapshot = self.detail.as_ref()?;
+        if snapshot.session_id != session_id {
+            return None;
+        }
+        let message = snapshot
+            .active_message
+            .as_ref()
+            .or(snapshot.queued_messages.first())?;
+        if message.selection.provider != provider {
+            return None;
+        }
+        Some(message.id.clone())
     }
 
     fn hibernate_selected(&mut self) {
@@ -4762,6 +4795,26 @@ fn event_lines(
         ));
     }
     lines
+}
+
+pub(super) fn queued_turn_assessment_sentence(status: QueuedTurnStatus) -> &'static str {
+    match status {
+        QueuedTurnStatus::NeedsConfirmation => {
+            "This provider is not allowed for this session yet. Nothing was sent."
+        }
+        QueuedTurnStatus::SensitiveMarker => {
+            "The queued message contains a blocked marker. Nothing was sent."
+        }
+        QueuedTurnStatus::MessageNotQueued => "That message is not queued. Nothing was sent.",
+        QueuedTurnStatus::ProviderUnavailable => {
+            "No resolved provider catalog is available. Nothing was sent."
+        }
+        QueuedTurnStatus::ModelUnavailable => "The saved model is unavailable. Nothing was sent.",
+        QueuedTurnStatus::VariantUnsupported => {
+            "The saved variant is unsupported. Nothing was sent."
+        }
+        QueuedTurnStatus::Ready => "A request was allowed and discarded. Nothing was sent.",
+    }
 }
 
 pub(super) fn run(socket_path: &Path) -> Result<(), Box<dyn Error>> {
@@ -10353,8 +10406,18 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         assert_eq!(app.dialog, super::DialogState::None);
         let notice = app.notice.as_deref().unwrap();
-        assert!(notice.contains("Nothing was sent."));
+        assert!(notice.contains("No resolved provider catalog is available. Nothing was sent."));
         assert!(!notice.contains("preserve this queued item"));
+        terminal.draw(|frame| super::draw(frame, &app)).unwrap();
+        let assessed = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(assessed.contains("No resolved provider catalog is available"));
         let allowed = ipc_request(
             &socket_path,
             Envelope::new(DaemonRequest::AssessQueuedTurn {
@@ -10372,6 +10435,12 @@ mod tests {
 
         app.handle_key(KeyEvent::new(KeyCode::Char('S'), KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        let revoked_notice = app.notice.as_deref().unwrap();
+        assert!(
+            revoked_notice
+                .contains("This provider is not allowed for this session yet. Nothing was sent.")
+        );
+        assert!(!revoked_notice.contains("preserve this queued item"));
         let revoked = ipc_request(
             &socket_path,
             Envelope::new(DaemonRequest::AssessQueuedTurn {

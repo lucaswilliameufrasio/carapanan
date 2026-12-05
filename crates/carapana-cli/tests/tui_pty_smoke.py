@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory(prefix="c-", dir=temporary_root) as temporary:
             without_controls = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b" ", data)
             return b" ".join(without_controls.split())
 
-        def read_until(predicate, timeout=5):
+        def read_until(predicate, timeout=12):
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 descriptors = [master]
@@ -409,13 +409,35 @@ with tempfile.TemporaryDirectory(prefix="c-", dir=temporary_root) as temporary:
             assert b"Created" in visible_text(output)
         os.write(master, b"q")
 
-        deadline = time.monotonic() + 5
+        def drain_master(timeout):
+            remaining = timeout
+            while remaining > 0:
+                started = time.monotonic()
+                readable, _, _ = select.select([master], [], [], remaining)
+                remaining -= time.monotonic() - started
+                if master not in readable:
+                    return
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                output.extend(chunk)
+                remaining = max(remaining, 0.05)
+
+        deadline = time.monotonic() + 12
         assert terminal_session.stdout is not None
         while time.monotonic() < deadline:
             ready, _, _ = select.select(
                 [master, terminal_session.stdout], [], [], 0.05
             )
             if terminal_session.stdout in ready:
+                # The wrapper prints the exit code after the TUI has already
+                # written the alternate-screen restore. Both descriptors can
+                # become readable in the same wait, so drain the terminal
+                # before leaving this loop.
+                drain_master(0.2)
                 break
             if master in ready:
                 try:

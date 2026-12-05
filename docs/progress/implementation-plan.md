@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-03, revisão 14.
+- **Atualizado:** 2026-12-03, revisão 16.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2450,10 +2450,30 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   aviso não mostram o texto da mensagem. Sem catálogo, o assessor responde `provider_unavailable`
   depois do `y` e volta a `needs_confirmation` depois de revogar. Nada foi enviado. Teste
   `tui_provider_share_waits_for_confirmation_and_sends_nothing` passou com `TMPDIR=/var/tmp`.
-- **Próxima ação:** ligar um catálogo real ao assessor, ainda sem enviar contexto de workspace.
-  Manter tool call como dado. Ausência de marcador não torna o conteúdo seguro. A validação do Mac
-  e os workloads representativos seguem com os responsáveis já indicados. Manter este arquivo
-  porque o plano amplo continua parcial.
+- **Verificado no daemon — catálogo ChatGPT para avaliação, 2026-12-03:**
+  `chatgpt install-catalog` busca a lista oficial de modelos e grava só os identificadores no
+  daemon. A capacidade de tool call fica desligada. `assess-queued-turn` resolve essa lista,
+  monta o pedido e o descarta. A resposta não contém o texto. Sem lista, o provider continua
+  indisponível. Reiniciar o daemon esquece a lista. Teste
+  `installed_chatgpt_catalog_resolves_a_turn_and_discards_it` passou com `TMPDIR=/var/tmp`.
+  A busca de modelos não foi repetida nesta sessão; o teste usa uma lista local.
+- **Verificado na TUI — resultado da avaliação, 2026-12-03:** depois de `y`,
+  a TUI consulta a avaliação e mostra a mesma frase da CLI. Sem catálogo: provider indisponível.
+  Depois de revogar: o provider ainda não está permitido. As duas frases dizem que nada foi
+  enviado e não incluem o texto da mensagem. O teste
+  `tui_provider_share_waits_for_confirmation_and_sends_nothing` passou com `TMPDIR=/var/tmp`.
+- **Verificado no harness PTY — corrida de leitura, 2026-12-03:** o script
+  parava de ler o terminal quando o código de saída e a restauração da tela ficavam prontos no
+  mesmo intervalo, e dezoito sessões paralelas estouravam a espera de 5 s. Agora ele drena o
+  terminal antes da asserção, espera 12 s e limita a quatro sessões simultâneas. As asserções
+  não foram enfraquecidas. Três execuções seguidas de `tui_process` passaram 18/18 com
+  `TMPDIR=/var/tmp`. `make verify-rust` passou nesta árvore, com `TMPDIR=/var/tmp` e os
+  descritores herdados 3–255 fechados antes do `make`. `verify-web` não rodou. O CI remoto não
+  foi consultado.
+- **Próxima ação:** continuar o gate de conteúdo antes de qualquer envio. Manter tool call como
+  dado. Ausência de marcador não torna o conteúdo seguro. A validação do Mac e os workloads
+  representativos seguem com os responsáveis já indicados. Manter este arquivo porque o plano
+  amplo continua parcial.
 
 Remover este registro somente quando o escopo acima estiver concluído e o resultado, evidências,
 decisões e limitações estiverem preservados nos documentos permanentes; não ao terminar uma fatia.
