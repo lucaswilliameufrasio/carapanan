@@ -72,6 +72,35 @@ fn assert_group_gone(id: u32) {
 }
 
 #[test]
+fn should_not_pass_the_parent_environment_to_a_captured_process() {
+    let fixture = Fixture::new();
+    let mut supervisor = supervisor();
+    // CPython may set LC_CTYPE=C.UTF-8 after exec when the process environment is empty.
+    // Any other variable is the parent environment reaching the child.
+    let script = "import os\nopen('group','w').write(str(os.getpgrp()))\nextra = [key for key in os.environb if key != b'LC_CTYPE']\nos.write(1, b'\\n'.join(extra))\nos.write(2, os.environb.get(b'LC_CTYPE', b''))";
+    let output = supervisor
+        .run_captured_owned_process(
+            "synthetic-session",
+            fixture.spec(script),
+            settings(1024, Duration::from_secs(5)),
+            || false,
+        )
+        .unwrap();
+    assert_eq!(output.end(), CapturedProcessEnd::Exited);
+    assert_eq!(output.exit_code(), Some(0));
+    assert!(
+        output.stdout_tail().is_empty(),
+        "captured process received an environment"
+    );
+    assert!(
+        output.stderr_tail().is_empty() || output.stderr_tail() == b"C.UTF-8",
+        "captured process received a parent locale"
+    );
+    assert_group_gone(fixture.group());
+    assert!(supervisor.owned_processes().unwrap().is_empty());
+}
+
+#[test]
 fn should_capture_private_binary_tails_and_the_actual_exit_code() {
     let fixture = Fixture::new();
     let mut supervisor = supervisor();

@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-05, revisão 17.
+- **Atualizado:** 2026-12-06, revisão 18.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2479,7 +2479,18 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   `sensitive_marker`, sem o texto e sem o marcador. `make verify-rust` passou de novo nesta
   árvore, com `TMPDIR=/var/tmp`. `verify-web` não rodou. Ausência de marcador continua sem
   tornar o conteúdo seguro. Nada foi enviado.
-- **Próxima ação:** seguir no gate de conteúdo para ambiente e saída, antes de qualquer envio.
+- **Verificado no processo capturado — ambiente do pai não chega no filho, 2026-12-06:**
+  o processo filho já nasce com `env_clear` e a saída com marcador de chave já é recusada antes
+  de virar resultado. O teste `should_not_pass_the_parent_environment_to_a_captured_process`
+  prova que nenhuma variável do pai chega no filho. O único valor observado é
+  `LC_CTYPE=C.UTF-8`, gravado pelo próprio CPython depois de um ambiente vazio. Isso não
+  classifica segredo no conteúdo da saída e não cria API para enviar ambiente.
+  `make verify-rust` passou nesta árvore, com `TMPDIR=/var/tmp` e os descritores herdados 3–255
+  fechados antes do `make`. `verify-web` não rodou. O CI remoto não foi consultado. Nada foi
+  enviado.
+- **Próxima ação:** manter a saída sem marcador como dado não classificado, sem exibi-la em
+  UI, log, artefato ou provider. A ausência de marcador não torna a saída segura. O próximo gap
+  de aprovação continua sendo o clique real, o par do mesmo UID e o `runtime.handle` direto.
   Manter tool call como dado. A validação do Mac e os workloads representativos seguem com os
   responsáveis já indicados. Manter este arquivo porque o plano amplo continua parcial.
 
