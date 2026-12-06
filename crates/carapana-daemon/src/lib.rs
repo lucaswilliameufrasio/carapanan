@@ -1212,9 +1212,9 @@ impl DaemonRuntime {
         Ok(())
     }
 
-    /// Scan the stored message, require this process's share allowance, then build a request
-    /// only when a catalog resolves the selection. The request is dropped here. Nothing is sent.
-    /// A missing catalog is not a scan of the text: the marker check above it already ran.
+    /// Scan the stored message and workspace path, require this process's share allowance,
+    /// then build a request only when a catalog resolves the selection. The request is dropped
+    /// here. Nothing is sent. A missing marker does not make the content safe.
     pub(crate) fn decide_queued_turn(
         &self,
         session_id: &str,
@@ -1235,7 +1235,7 @@ impl DaemonRuntime {
         let Some(message) = message else {
             return Ok(QueuedTurnStatus::MessageNotQueued);
         };
-        if carapana_storage::contains_private_key_pem_marker(message.text.as_bytes()) {
+        if stored_turn_has_private_key_marker(&session, message) {
             return Ok(QueuedTurnStatus::SensitiveMarker);
         }
         let Some(consent) = self.share_consent.get(session_id) else {
@@ -1283,6 +1283,43 @@ impl DaemonRuntime {
             ) => Ok(QueuedTurnStatus::ProviderUnavailable),
         }
     }
+}
+
+fn stored_turn_has_private_key_marker(
+    session: &PersistedSession,
+    message: &carapana_protocol::QueuedMessage,
+) -> bool {
+    let fields = [
+        session.session_id.as_str(),
+        message.id.as_str(),
+        message.text.as_str(),
+        message.origin.as_str(),
+        message.selection.profile.as_str(),
+        message.selection.provider.as_str(),
+        message.selection.model.as_str(),
+        message.selection.variant.as_str(),
+    ];
+    for field in fields {
+        if carapana_storage::contains_private_key_pem_marker(field.as_bytes()) {
+            return true;
+        }
+    }
+    if let Some(workspace) = &session.workspace {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            if carapana_storage::contains_private_key_pem_marker(
+                workspace.path().as_os_str().as_bytes(),
+            ) {
+                return true;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = workspace;
+        }
+    }
+    false
 }
 
 fn queued_message<'a>(
@@ -1957,6 +1994,81 @@ mod tests {
             forgotten.payload,
             DaemonResponse::QueuedTurnAssessment {
                 status: QueuedTurnStatus::ProviderUnavailable,
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stored_marker_outside_the_message_text_blocks_a_ready_turn() {
+        use carapana_protocol::QueuedTurnStatus;
+
+        let directory = TestDirectory::new();
+        let workspace = directory.0.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let database = directory.0.join("sessions.sqlite3");
+        let mut runtime = DaemonRuntime::open(&database, 10).unwrap();
+        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
+            workspace_path: workspace.to_str().unwrap().to_owned(),
+        }));
+        let DaemonResponse::SessionCreated { session_id } = created.payload else {
+            panic!("session was not created");
+        };
+        let prompt = "local note that must stay local";
+        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
+            session_id: session_id.clone(),
+            text: prompt.into(),
+            selection: Selection {
+                profile: "ask".into(),
+                work: WorkMode::Execute,
+                autonomy: Autonomy::Ask,
+                provider: "chatgpt".into(),
+                model: "gpt-test".into(),
+                variant: "default".into(),
+            },
+            origin: MessageOrigin::Cli,
+        }));
+        let DaemonResponse::MessageQueued { message_id, .. } = queued.payload else {
+            panic!("message was not queued");
+        };
+        drop(runtime);
+        let marker = "cli-----BEGIN OPENSSH PRIVATE KEY-----";
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import sqlite3,sys\n\
+                 connection=sqlite3.connect(sys.argv[1])\n\
+                 origin, session = sys.argv[3], sys.argv[2]\n\
+                 connection.execute(\"UPDATE session_snapshots SET state_json=json_set(state_json, '$.queued_messages[0].origin', ?) WHERE session_id=?\", (origin, session))\n\
+                 connection.execute(\"UPDATE session_events SET payload_json=json_set(payload_json, '$.message.origin', ?) WHERE session_id=? AND event_type='message_queued'\", (origin, session))\n\
+                 connection.commit()",
+            )
+            .arg(&database)
+            .arg(&session_id)
+            .arg(marker)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let mut reopened = DaemonRuntime::open(&database, 11).unwrap();
+        reopened.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
+            session_id: session_id.clone(),
+            provider: "chatgpt".into(),
+        }));
+        reopened.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
+            models: vec!["gpt-test".into()],
+        }));
+        let assessment = reopened.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
+            session_id,
+            message_id,
+        }));
+        let encoded = serde_json::to_string(&assessment).unwrap();
+        assert!(!encoded.contains(prompt));
+        assert!(!encoded.contains("OPENSSH"));
+        assert!(matches!(
+            assessment.payload,
+            DaemonResponse::QueuedTurnAssessment {
+                status: QueuedTurnStatus::SensitiveMarker,
             }
         ));
     }

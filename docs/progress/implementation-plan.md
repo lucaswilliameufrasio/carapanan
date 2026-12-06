@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-03, revisão 16.
+- **Atualizado:** 2026-12-05, revisão 17.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2470,10 +2470,18 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   `TMPDIR=/var/tmp`. `make verify-rust` passou nesta árvore, com `TMPDIR=/var/tmp` e os
   descritores herdados 3–255 fechados antes do `make`. `verify-web` não rodou. O CI remoto não
   foi consultado.
-- **Próxima ação:** continuar o gate de conteúdo antes de qualquer envio. Manter tool call como
-  dado. Ausência de marcador não torna o conteúdo seguro. A validação do Mac e os workloads
-  representativos seguem com os responsáveis já indicados. Manter este arquivo porque o plano
-  amplo continua parcial.
+- **Verificado no daemon — avaliação recusa marcador fora do texto, 2026-12-05:**
+  `assess-queued-turn` agora recusa o turno quando o marcador está no id, na origem, na seleção,
+  no id da sessão ou no caminho do workspace, não só no texto. Isso cobre uma linha antiga que
+  a fila nova já não aceitaria. O teste
+  `stored_marker_outside_the_message_text_blocks_a_ready_turn` passou com `TMPDIR=/var/tmp`:
+  a origem foi alterada direto no banco para um bloco OpenSSH e a resposta foi
+  `sensitive_marker`, sem o texto e sem o marcador. `make verify-rust` passou de novo nesta
+  árvore, com `TMPDIR=/var/tmp`. `verify-web` não rodou. Ausência de marcador continua sem
+  tornar o conteúdo seguro. Nada foi enviado.
+- **Próxima ação:** seguir no gate de conteúdo para ambiente e saída, antes de qualquer envio.
+  Manter tool call como dado. A validação do Mac e os workloads representativos seguem com os
+  responsáveis já indicados. Manter este arquivo porque o plano amplo continua parcial.
 
 Remover este registro somente quando o escopo acima estiver concluído e o resultado, evidências,
 decisões e limitações estiverem preservados nos documentos permanentes; não ao terminar uma fatia.
