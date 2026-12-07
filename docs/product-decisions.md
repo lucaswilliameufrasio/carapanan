@@ -1580,4 +1580,4 @@ da mutação. Isso não autentica clique, não impede outro peer do mesmo UID e 
   autoridade, na aceitação, e a consulta antes de aplicar essas mutações. `mint_local` no mesmo
   processo ainda não prova que a pessoa clicou. Um peer do mesmo UID recebe autoridade própria.
 - O loop do provider e o executor futuro não recebem essa autoridade. Tool call continua dado.
-  `runtime.handle` chamado direto não passa pela conexão.
+  `runtime.handle` chamado direto recusa a mutação e não altera a sessão. Isso não prova clique.

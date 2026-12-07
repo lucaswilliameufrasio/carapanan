@@ -145,7 +145,17 @@ impl DaemonRuntime {
     }
 
     /// Handle a one-shot request. Attach/detach are handled by persistent IPC connections.
+    /// Session mutations run only while the connection desk still holds its approval.
+    /// A direct call skips that desk and changes nothing. That refusal is not a click,
+    /// and a same-user peer still approves its own connection.
     pub fn handle(&mut self, request: Envelope<DaemonRequest>) -> Envelope<DaemonResponse> {
+        #[cfg(unix)]
+        if ipc::request_requires_local_control(&request.payload) && !ipc::local_control_is_active()
+        {
+            return Envelope::new(DaemonResponse::Error {
+                code: DaemonErrorCode::UnauthenticatedOrigin,
+            });
+        }
         let response = match request.payload {
             DaemonRequest::QueueTimeline {
                 session_id,
@@ -1785,6 +1795,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn direct_handle_does_not_mutate_without_the_connection_desk() {
+        let directory = TestDirectory::new();
+        let workspace = directory.0.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
+        let refused = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+        }));
+        assert_eq!(
+            refused.payload,
+            DaemonResponse::Error {
+                code: DaemonErrorCode::UnauthenticatedOrigin,
+            }
+        );
+        assert!(runtime.sessions().unwrap().is_empty());
+        let created = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
+                workspace_path: workspace.to_string_lossy().into_owned(),
+            }),
+        );
+        assert!(matches!(
+            created.payload,
+            DaemonResponse::SessionCreated { .. }
+        ));
+        assert_eq!(runtime.sessions().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn queued_turn_requires_share_consent_and_drops_a_resolved_request() {
         use carapana_core::provider::{
             ModelCapabilities, ModelDescriptor, ProviderCatalog, ProviderDescriptor,
@@ -1796,26 +1836,32 @@ mod tests {
         let workspace = directory.0.join("workspace");
         fs::create_dir(&workspace).unwrap();
         let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
-        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
-            workspace_path: workspace.to_str().unwrap().to_owned(),
-        }));
+        let created = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
+                workspace_path: workspace.to_str().unwrap().to_owned(),
+            }),
+        );
         let DaemonResponse::SessionCreated { session_id } = created.payload else {
             panic!("session was not created");
         };
         let prompt = "fix the failing test";
-        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: session_id.clone(),
-            text: prompt.into(),
-            selection: Selection {
-                profile: "ask".into(),
-                work: WorkMode::Execute,
-                autonomy: Autonomy::Ask,
-                provider: "mock".into(),
-                model: "mock-model".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let queued = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: session_id.clone(),
+                text: prompt.into(),
+                selection: Selection {
+                    profile: "ask".into(),
+                    work: WorkMode::Execute,
+                    autonomy: Autonomy::Ask,
+                    provider: "mock".into(),
+                    model: "mock-model".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         let DaemonResponse::MessageQueued { message_id, .. } = queued.payload else {
             panic!("message was not queued");
         };
@@ -1840,10 +1886,13 @@ mod tests {
             .unwrap();
         assert_eq!(blocked, QueuedTurnStatus::NeedsConfirmation);
 
-        runtime.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
-            session_id: session_id.clone(),
-            provider: "mock".into(),
-        }));
+        crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::ConfirmProviderShare {
+                session_id: session_id.clone(),
+                provider: "mock".into(),
+            }),
+        );
         let without_catalog = runtime
             .decide_queued_turn(&session_id, &message_id, None)
             .unwrap();
@@ -1865,19 +1914,22 @@ mod tests {
             }
         ));
 
-        let marked = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: session_id.clone(),
-            text: "-----BEGIN PGP PRIVATE KEY BLOCK-----".into(),
-            selection: Selection {
-                profile: "ask".into(),
-                work: WorkMode::Execute,
-                autonomy: Autonomy::Ask,
-                provider: "mock".into(),
-                model: "mock-model".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let marked = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: session_id.clone(),
+                text: "-----BEGIN PGP PRIVATE KEY BLOCK-----".into(),
+                selection: Selection {
+                    profile: "ask".into(),
+                    work: WorkMode::Execute,
+                    autonomy: Autonomy::Ask,
+                    provider: "mock".into(),
+                    model: "mock-model".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         assert!(matches!(
             marked.payload,
             DaemonResponse::Error {
@@ -1903,33 +1955,42 @@ mod tests {
         let workspace = directory.0.join("workspace");
         fs::create_dir(&workspace).unwrap();
         let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
-        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
-            workspace_path: workspace.to_str().unwrap().to_owned(),
-        }));
+        let created = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
+                workspace_path: workspace.to_str().unwrap().to_owned(),
+            }),
+        );
         let DaemonResponse::SessionCreated { session_id } = created.payload else {
             panic!("session was not created");
         };
         let prompt = "workspace context that must stay local";
-        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: session_id.clone(),
-            text: prompt.into(),
-            selection: Selection {
-                profile: "ask".into(),
-                work: WorkMode::Execute,
-                autonomy: Autonomy::Ask,
-                provider: "chatgpt".into(),
-                model: "gpt-test".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let queued = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: session_id.clone(),
+                text: prompt.into(),
+                selection: Selection {
+                    profile: "ask".into(),
+                    work: WorkMode::Execute,
+                    autonomy: Autonomy::Ask,
+                    provider: "chatgpt".into(),
+                    model: "gpt-test".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         let DaemonResponse::MessageQueued { message_id, .. } = queued.payload else {
             panic!("message was not queued");
         };
-        runtime.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
-            session_id: session_id.clone(),
-            provider: "chatgpt".into(),
-        }));
+        crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::ConfirmProviderShare {
+                session_id: session_id.clone(),
+                provider: "chatgpt".into(),
+            }),
+        );
         let before = runtime.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
             session_id: session_id.clone(),
             message_id: message_id.clone(),
@@ -1941,25 +2002,34 @@ mod tests {
             }
         ));
 
-        let installed = runtime.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
-            models: vec!["gpt-test".into()],
-        }));
+        let installed = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::InstallChatGptCatalog {
+                models: vec!["gpt-test".into()],
+            }),
+        );
         assert!(matches!(
             installed.payload,
             DaemonResponse::ChatGptCatalogInstalled { model_count: 1 }
         ));
-        let duplicate = runtime.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
-            models: vec!["gpt-test".into(), "gpt-test".into()],
-        }));
+        let duplicate = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::InstallChatGptCatalog {
+                models: vec!["gpt-test".into(), "gpt-test".into()],
+            }),
+        );
         assert!(matches!(
             duplicate.payload,
             DaemonResponse::Error {
                 code: DaemonErrorCode::CatalogRejected,
             }
         ));
-        let marked = runtime.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
-            models: vec!["-----BEGIN PGP PRIVATE KEY BLOCK-----".into()],
-        }));
+        let marked = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::InstallChatGptCatalog {
+                models: vec!["-----BEGIN PGP PRIVATE KEY BLOCK-----".into()],
+            }),
+        );
         assert!(matches!(
             marked.payload,
             DaemonResponse::Error {
@@ -1982,10 +2052,13 @@ mod tests {
         ));
 
         let mut reopened = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 11).unwrap();
-        reopened.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
-            session_id: session_id.clone(),
-            provider: "chatgpt".into(),
-        }));
+        crate::ipc::handle_under_local_desk(
+            &mut reopened,
+            Envelope::new(DaemonRequest::ConfirmProviderShare {
+                session_id: session_id.clone(),
+                provider: "chatgpt".into(),
+            }),
+        );
         let forgotten = reopened.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
             session_id,
             message_id,
@@ -2008,26 +2081,32 @@ mod tests {
         fs::create_dir(&workspace).unwrap();
         let database = directory.0.join("sessions.sqlite3");
         let mut runtime = DaemonRuntime::open(&database, 10).unwrap();
-        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
-            workspace_path: workspace.to_str().unwrap().to_owned(),
-        }));
+        let created = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
+                workspace_path: workspace.to_str().unwrap().to_owned(),
+            }),
+        );
         let DaemonResponse::SessionCreated { session_id } = created.payload else {
             panic!("session was not created");
         };
         let prompt = "local note that must stay local";
-        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: session_id.clone(),
-            text: prompt.into(),
-            selection: Selection {
-                profile: "ask".into(),
-                work: WorkMode::Execute,
-                autonomy: Autonomy::Ask,
-                provider: "chatgpt".into(),
-                model: "gpt-test".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let queued = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: session_id.clone(),
+                text: prompt.into(),
+                selection: Selection {
+                    profile: "ask".into(),
+                    work: WorkMode::Execute,
+                    autonomy: Autonomy::Ask,
+                    provider: "chatgpt".into(),
+                    model: "gpt-test".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         let DaemonResponse::MessageQueued { message_id, .. } = queued.payload else {
             panic!("message was not queued");
         };
@@ -2051,13 +2130,19 @@ mod tests {
         assert!(status.success());
 
         let mut reopened = DaemonRuntime::open(&database, 11).unwrap();
-        reopened.handle(Envelope::new(DaemonRequest::ConfirmProviderShare {
-            session_id: session_id.clone(),
-            provider: "chatgpt".into(),
-        }));
-        reopened.handle(Envelope::new(DaemonRequest::InstallChatGptCatalog {
-            models: vec!["gpt-test".into()],
-        }));
+        crate::ipc::handle_under_local_desk(
+            &mut reopened,
+            Envelope::new(DaemonRequest::ConfirmProviderShare {
+                session_id: session_id.clone(),
+                provider: "chatgpt".into(),
+            }),
+        );
+        crate::ipc::handle_under_local_desk(
+            &mut reopened,
+            Envelope::new(DaemonRequest::InstallChatGptCatalog {
+                models: vec!["gpt-test".into()],
+            }),
+        );
         let assessment = reopened.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
             session_id,
             message_id,
@@ -2083,9 +2168,12 @@ mod tests {
         let mut runtime = DaemonRuntime::open(&database_path, 10).unwrap();
         let workspace_path = workspace.to_str().unwrap().to_owned();
 
-        let created = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
-            workspace_path: workspace_path.clone(),
-        }));
+        let created = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
+                workspace_path: workspace_path.clone(),
+            }),
+        );
         let session_id = match &created.payload {
             DaemonResponse::SessionCreated { session_id } => session_id.clone(),
             _ => panic!("session creation did not return a session id"),
@@ -2094,19 +2182,22 @@ mod tests {
         assert!(!created_json.contains(&workspace_path));
 
         let prompt = "private queued prompt";
-        let queued = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: session_id.clone(),
-            text: prompt.into(),
-            selection: Selection {
-                profile: "operator-choice".into(),
-                work: WorkMode::Plan,
-                autonomy: Autonomy::Ask,
-                provider: "operator-choice".into(),
-                model: "operator-choice".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let queued = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: session_id.clone(),
+                text: prompt.into(),
+                selection: Selection {
+                    profile: "operator-choice".into(),
+                    work: WorkMode::Plan,
+                    autonomy: Autonomy::Ask,
+                    provider: "operator-choice".into(),
+                    model: "operator-choice".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         assert!(matches!(
             queued.payload,
             DaemonResponse::MessageQueued {
@@ -2138,9 +2229,12 @@ mod tests {
         let database_path = directory.0.join("sessions.sqlite3");
         let mut runtime = DaemonRuntime::open(&database_path, 10).unwrap();
         let invalid_workspace = directory.0.join("missing-secret-workspace");
-        let rejected_workspace = runtime.handle(Envelope::new(DaemonRequest::CreateSession {
-            workspace_path: invalid_workspace.to_string_lossy().into_owned(),
-        }));
+        let rejected_workspace = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
+                workspace_path: invalid_workspace.to_string_lossy().into_owned(),
+            }),
+        );
         assert_eq!(
             rejected_workspace.payload,
             DaemonResponse::Error {
@@ -2154,10 +2248,12 @@ mod tests {
         );
 
         let oversized_workspace = "x".repeat(MAX_WORKSPACE_PATH_BYTES + 1);
-        let rejected_oversized_workspace =
-            runtime.handle(Envelope::new(DaemonRequest::CreateSession {
+        let rejected_oversized_workspace = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::CreateSession {
                 workspace_path: oversized_workspace.clone(),
-            }));
+            }),
+        );
         assert_eq!(
             rejected_oversized_workspace.payload,
             DaemonResponse::Error {
@@ -2170,19 +2266,22 @@ mod tests {
                 .contains(&oversized_workspace)
         );
 
-        let rejected_message = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: "not-a-real-session".into(),
-            text: "   ".into(),
-            selection: Selection {
-                profile: "operator-choice".into(),
-                work: WorkMode::Plan,
-                autonomy: Autonomy::Ask,
-                provider: "operator-choice".into(),
-                model: "operator-choice".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let rejected_message = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: "not-a-real-session".into(),
+                text: "   ".into(),
+                selection: Selection {
+                    profile: "operator-choice".into(),
+                    work: WorkMode::Plan,
+                    autonomy: Autonomy::Ask,
+                    provider: "operator-choice".into(),
+                    model: "operator-choice".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         assert_eq!(
             rejected_message.payload,
             DaemonResponse::Error {
@@ -2197,19 +2296,22 @@ mod tests {
         let mut runtime = DaemonRuntime::open(&path.0, 10).unwrap();
         runtime.registry.create("session-1", 10).unwrap();
         let marker = "-----BEGIN OPENSSH PRIVATE KEY-----";
-        let result = runtime.handle(Envelope::new(DaemonRequest::EnqueueMessage {
-            session_id: "session-1".into(),
-            text: marker.into(),
-            selection: Selection {
-                profile: "ask".into(),
-                work: WorkMode::Plan,
-                autonomy: Autonomy::Ask,
-                provider: "mock".into(),
-                model: "model".into(),
-                variant: "default".into(),
-            },
-            origin: MessageOrigin::Cli,
-        }));
+        let result = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: "session-1".into(),
+                text: marker.into(),
+                selection: Selection {
+                    profile: "ask".into(),
+                    work: WorkMode::Plan,
+                    autonomy: Autonomy::Ask,
+                    provider: "mock".into(),
+                    model: "model".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
         assert_eq!(
             result.payload,
             DaemonResponse::Error {
@@ -2237,9 +2339,12 @@ mod tests {
         }
 
         let mut runtime = DaemonRuntime::open(&path.0, 21).unwrap();
-        let blocked = runtime.handle(Envelope::new(DaemonRequest::HibernateSession {
-            session_id: "active-session".into(),
-        }));
+        let blocked = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::HibernateSession {
+                session_id: "active-session".into(),
+            }),
+        );
         assert_eq!(
             blocked.payload,
             DaemonResponse::Error {
@@ -2247,9 +2352,12 @@ mod tests {
             }
         );
 
-        let not_hibernated = runtime.handle(Envelope::new(DaemonRequest::WakeSession {
-            session_id: "paused-session".into(),
-        }));
+        let not_hibernated = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::WakeSession {
+                session_id: "paused-session".into(),
+            }),
+        );
         assert_eq!(
             not_hibernated.payload,
             DaemonResponse::Error {
@@ -2447,21 +2555,25 @@ mod tests {
         let mut runtime = DaemonRuntime::open(&database.0, 20).unwrap();
 
         assert_eq!(
-            runtime
-                .handle(Envelope::new(DaemonRequest::ResumeRecovered {
+            crate::ipc::handle_under_local_desk(
+                &mut runtime,
+                Envelope::new(DaemonRequest::ResumeRecovered {
                     session_id: "recovery-resume".into(),
-                }))
-                .payload,
+                })
+            )
+            .payload,
             DaemonResponse::Error {
                 code: carapana_protocol::DaemonErrorCode::RecoveryAcknowledgmentRequired,
             }
         );
 
-        let acknowledgment =
-            runtime.handle(Envelope::new(DaemonRequest::AcknowledgeRecoveryPath {
+        let acknowledgment = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::AcknowledgeRecoveryPath {
                 session_id: "recovery-resume".into(),
                 path: "source.txt".into(),
-            }));
+            }),
+        );
         assert_eq!(
             acknowledgment.payload,
             DaemonResponse::RecoveryPathAcknowledged {
@@ -2471,11 +2583,13 @@ mod tests {
         );
 
         assert_eq!(
-            runtime
-                .handle(Envelope::new(DaemonRequest::ResumeRecovered {
+            crate::ipc::handle_under_local_desk(
+                &mut runtime,
+                Envelope::new(DaemonRequest::ResumeRecovered {
                     session_id: "recovery-resume".into(),
-                }))
-                .payload,
+                })
+            )
+            .payload,
             DaemonResponse::RecoveryResumed {
                 session_id: "recovery-resume".into(),
             }

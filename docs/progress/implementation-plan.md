@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-06, revisão 18.
+- **Atualizado:** 2026-12-07, revisão 20.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2488,9 +2488,25 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   `make verify-rust` passou nesta árvore, com `TMPDIR=/var/tmp` e os descritores herdados 3–255
   fechados antes do `make`. `verify-web` não rodou. O CI remoto não foi consultado. Nada foi
   enviado.
-- **Próxima ação:** manter a saída sem marcador como dado não classificado, sem exibi-la em
-  UI, log, artefato ou provider. A ausência de marcador não torna a saída segura. O próximo gap
-  de aprovação continua sendo o clique real, o par do mesmo UID e o `runtime.handle` direto.
+- **Verificado no daemon — mutação direta sem a mesa da conexão, 2026-12-06:**
+  `runtime.handle` recusa criar sessão, enfileirar, editar a fila, hibernar, acordar, confirmar
+  partilha, instalar catálogo e retomar recovery quando a mesa da conexão não está ativa. A
+  resposta é `unauthenticated_origin` e a sessão não muda. O teste
+  `direct_handle_does_not_mutate_without_the_connection_desk` passou. A mesma criação, dentro da
+  mesa, ainda cria a sessão. Isso não prova clique. Um peer do mesmo UID continua com a própria
+  mesa. Saída sem marcador continua sem classificação.   `make verify-rust` chegou ao `cargo test`
+  com `TMPDIR=/var/tmp` e os descritores 3–255 fechados; os testes do daemon passaram e a suíte
+  PTY falhou uma vez em `should_block_removal_after_real_terminal_resize`, com o texto já no
+  buffer. O teste isolado passou. Uma segunda execução completa falhou noutro teste PTY,
+  `should_keep_last_draft_line_visible_after_scrolling_past_end`. O harness não trata texto já
+  desenhado como resposta de uma tecla nova. Só o caractere que já veio no mesmo chunk da tela
+  de remoção dispensa uma segunda espera, e o scroll espera o prompt de salvar — ausente no
+  diálogo de descarte — depois que o redraw do resize aquieta. `make verify-rust` passou nesta
+  árvore, com `TMPDIR=/var/tmp` e os descritores herdados 3–255 fechados antes do `make`:
+  fmt, clippy, testes e build. A suíte PTY ficou 18/18 e o teste do descritor do guardião
+  passou. `verify-web` não rodou. O CI remoto não foi consultado. Nada foi enviado.
+- **Próxima ação:** manter a saída sem marcador fora de UI, log, artefato e provider. A ausência
+  de marcador não torna a saída segura. O clique real e o peer do mesmo UID continuam sem prova.
   Manter tool call como dado. A validação do Mac e os workloads representativos seguem com os
   responsáveis já indicados. Manter este arquivo porque o plano amplo continua parcial.
 

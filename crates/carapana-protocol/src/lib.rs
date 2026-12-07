@@ -597,6 +597,9 @@ pub enum DaemonErrorCode {
     SessionNotHibernated,
     ProviderShareRejected,
     CatalogRejected,
+    /// A session mutation was applied without the desk that owns the local request.
+    /// This is not proof that a person clicked, and it does not stop another same-user peer.
+    UnauthenticatedOrigin,
 }
 
 /// Content-free result of deciding whether a queued message could leave the machine.

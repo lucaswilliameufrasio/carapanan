@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     error::Error,
     fmt, fs,
     io::{self, Read, Write},
@@ -429,6 +430,49 @@ fn owned_local_control(request: &DaemonRequest) -> Option<OwnedLocalControl> {
     })
 }
 
+thread_local! {
+    static LOCAL_CONTROL_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+struct LocalControlGuard;
+
+impl LocalControlGuard {
+    fn enter() -> Self {
+        LOCAL_CONTROL_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_add(1));
+        });
+        Self
+    }
+}
+
+impl Drop for LocalControlGuard {
+    fn drop(&mut self) {
+        LOCAL_CONTROL_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+    }
+}
+
+pub(crate) fn local_control_is_active() -> bool {
+    LOCAL_CONTROL_DEPTH.with(|depth| depth.get() > 0)
+}
+
+pub(crate) fn request_requires_local_control(request: &DaemonRequest) -> bool {
+    local_control_scope(request).is_some()
+}
+
+/// Same window as an accepted connection: mint a desk and run the mutation inside it.
+/// This does not prove a click. Another connection still mints its own desk.
+#[cfg(test)]
+pub(crate) fn handle_under_local_desk(
+    runtime: &mut crate::DaemonRuntime,
+    request: Envelope<DaemonRequest>,
+) -> Envelope<DaemonResponse> {
+    let operator = LocalOperatorDesk::mint();
+    let scope = owned_local_control(&request.payload);
+    apply_with_local_control(&operator, scope, || runtime.handle(request))
+}
+
 /// Run `effect` while this desk still holds the approval request.
 /// Non-mutations and empty scopes still run the effect. A rejected desk does not.
 /// The authority is the one minted for the connection, not a frame field.
@@ -437,6 +481,7 @@ fn apply_with_local_control(
     scope: Option<OwnedLocalControl>,
     effect: impl FnOnce() -> Envelope<DaemonResponse>,
 ) -> Envelope<DaemonResponse> {
+    let _guard = LocalControlGuard::enter();
     let Some(scope) = scope else {
         return effect();
     };
