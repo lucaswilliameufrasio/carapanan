@@ -212,6 +212,30 @@ with tempfile.TemporaryDirectory(prefix="c-", dir=temporary_root) as temporary:
                 f"TUI did not render expected state; output={bytes(output)!r}"
             )
 
+        def wait_for_quiet(quiet=0.2, timeout=12):
+            deadline = time.monotonic() + timeout
+            last_byte = time.monotonic()
+            while time.monotonic() < deadline:
+                remaining = min(0.05, max(0, deadline - time.monotonic()))
+                ready, _, _ = select.select([master], [], [], remaining)
+                if master in ready:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    last_byte = time.monotonic()
+                    continue
+                if time.monotonic() - last_byte >= quiet:
+                    return
+            if time.monotonic() - last_byte >= quiet:
+                return
+            raise AssertionError(
+                f"TUI did not become quiet; output={bytes(output)!r}"
+            )
+
         read_until(lambda data: b"pty-session" in visible_text(data))
         assert b"Local control" in visible_text(output)
         if not uncertain_create and not paged_queue and not timeline:
@@ -242,7 +266,10 @@ with tempfile.TemporaryDirectory(prefix="c-", dir=temporary_root) as temporary:
             os.write(master, b"i" if paged_edit or paged_recover else (b"t" if paged_destination else (b"o" if paged_move or paged_oversized else b"d")))
             read_until(lambda data: (b"Ctrl+S selection" if paged_edit or paged_recover else (b"Move" if paged_move or paged_destination or paged_oversized else b"Remove")) in visible_text(data[start:]))
             if paged_resize:
-                read_until(lambda data: "e\u0301".encode() in data[start:])
+                # The remove dialog and this character can arrive in the same
+                # chunk the previous wait already consumed.
+                if "e\u0301".encode() not in output[start:]:
+                    read_until(lambda data: "e\u0301".encode() in data[start:])
                 start = len(output)
                 os.write(master, b"\x1b[C")
                 read_until(lambda data: b"2" in visible_text(data[start:]))
@@ -387,7 +414,16 @@ with tempfile.TemporaryDirectory(prefix="c-", dir=temporary_root) as temporary:
                 send_and_expect(b"\r", b"y save")
                 send_and_expect(b"\x1b[6~" * 25 + b"\x1b", b"draft? y discard")
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 79, 0, 0))
-                send_and_expect(b"n", b"pty-line-29")
+                wait_for_quiet()
+                # Keeping the draft returns to the save prompt. That prompt is
+                # not on the discard dialog, and the last line stays visible.
+                start = len(output)
+                os.write(master, b"n")
+                read_until(
+                    lambda data, start=start: b"continue editing"
+                    in visible_text(data[start:])
+                )
+                assert b"pty-line-29" in visible_text(output)
                 send_and_expect(b"\x1b", b"draft? y discard")
                 send_and_wait_for_update(b"y")
             elif empty_edit:
