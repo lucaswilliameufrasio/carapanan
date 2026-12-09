@@ -82,8 +82,8 @@ test('Should preview an interface update and rollback without changing the conve
   await detail(page);
   await page.locator('#composer').fill('Preserve minha revisão');
   await page.locator('.queue summary').click();
-  const queue = await page.locator('.queue-items').innerText();
-  const executing = await page.locator('.execution-strip').innerText();
+  const queue = await page.locator('.queue-items').textContent();
+  const executing = await page.locator('.execution-strip').textContent();
   await page
     .locator('.update-banner')
     .getByRole('button', { name: /Nova versão disponível/ })
@@ -98,8 +98,8 @@ test('Should preview an interface update and rollback without changing the conve
   await expect(dialog.locator('.update-status')).toContainText('Rollback simulado concluído');
   await page.keyboard.press('Escape');
   await expect(page.locator('#composer')).toHaveValue('Preserve minha revisão');
-  expect(await page.locator('.execution-strip').innerText()).toBe(executing);
-  expect(await page.locator('.queue-items').innerText()).toBe(queue);
+  expect(await page.locator('.execution-strip').textContent()).toBe(executing);
+  expect(await page.locator('.queue-items').textContent()).toBe(queue);
   await expect(
     page.getByRole('combobox', { name: 'Cenário de revisão', exact: true }),
   ).toHaveAttribute('data-value', 'approval');

@@ -72,9 +72,9 @@
     <h2>Providers</h2>
     <p>Integrações e modelos disponíveis neste protótipo.</p>
   </div>
-  <button class="primary" disabled={offline} onclick={() => edit()}
-    ><Plus size={16} />Adicionar provider</button
-  >
+  <button class="primary" disabled={offline} onclick={() => edit()}>
+    <Plus size={16} />Adicionar provider
+  </button>
 </div>
 <aside class="inline-note">
   <Server size={18} />
@@ -87,20 +87,22 @@
         <Server size={20} />
         <div class="grow">
           <h3>{provider.name}</h3>
-          <small
-            >{provider.kind === 'mapped' ? 'Mapeado' : 'Custom'} · {provider.protocol === 'chatgpt'
+          <small>
+            {provider.kind === 'mapped' ? 'Mapeado' : 'Custom'} · {provider.protocol === 'chatgpt'
               ? 'ChatGPT'
-              : protocols.find((p) => p.value === provider.protocol)?.label} · mock</small
-          >
+              : protocols.find((p) => p.value === provider.protocol)?.label} · mock
+          </small>
         </div>
-        <span class:success={provider.enabled}
-          >{provider.enabled ? 'Disponível no mock' : 'Desabilitado'}</span
-        >
+        <span class:success={provider.enabled}>
+          {provider.enabled ? 'Disponível no mock' : 'Desabilitado'}
+        </span>
         <button
           disabled={offline}
           aria-label={`Editar ${provider.name}`}
-          onclick={() => edit(provider)}><Pencil size={15} />Editar</button
+          onclick={() => edit(provider)}
         >
+          <Pencil size={15} />Editar
+        </button>
         <button
           disabled={offline}
           aria-label={`${provider.enabled ? 'Desabilitar' : 'Habilitar'} ${provider.name}`}
@@ -111,22 +113,24 @@
             onnotice(
               'Disponibilidade alterada no mock; seleções em execução e na fila permanecem.',
             );
-          }}>{provider.enabled ? 'Desabilitar' : 'Habilitar'}</button
+          }}
         >
+          {provider.enabled ? 'Desabilitar' : 'Habilitar'}
+        </button>
       </div>
       <div class="provider-models">
         {#each provider.models as model (model.id)}
           <div class="provider-model">
             <div><strong>{model.name}</strong><code>{model.upstreamId}</code></div>
-            <span>{model.variants.join(' / ')}</span><small
-              >{[
+            <span>{model.variants.join(' / ')}</span><small>
+              {[
                 model.streaming ? 'Streaming' : '',
                 model.tools ? 'Tools' : '',
                 model.reasoning ? 'Reasoning' : '',
               ]
                 .filter(Boolean)
-                .join(' · ') || 'Sem capacidades adicionais'}</small
-            >
+                .join(' · ') || 'Sem capacidades adicionais'}
+            </small>
           </div>
         {/each}
       </div>
@@ -169,8 +173,10 @@
         onclick={() => {
           draft.kind = 'mapped';
           integration(draft.integration);
-        }}>Mapeado<small>Integração conhecida</small></button
+        }}
       >
+        Mapeado<small>Integração conhecida</small>
+      </button>
       <button
         type="button"
         aria-pressed={draft.kind === 'custom'}
@@ -181,17 +187,19 @@
             draft.auth = 'reference';
           }
           if (!draft.endpoint) draft.endpoint = 'https://gateway.example.invalid/v1';
-        }}>Custom<small>Seu endpoint e protocolo</small></button
+        }}
       >
+        Custom<small>Seu endpoint e protocolo</small>
+      </button>
     </div>
-    <label
-      >Nome do provider<input
+    <label>
+      Nome do provider<input
         data-dialog-focus
         bind:value={draft.name}
         maxlength="100"
         autocomplete="off"
-      /></label
-    >
+      />
+    </label>
     {#if draft.kind === 'mapped'}
       <div class="form-field">
         <span>Integração</span><Picker
@@ -202,9 +210,9 @@
         />
       </div>
       <div class="integration-summary">
-        <strong>Endpoint da integração</strong><code
-          >{draft.endpoint || 'Gerenciado pela integração ChatGPT'}</code
-        ><small>Configuração de exemplo; nenhum adapter ou login é executado.</small>
+        <strong>Endpoint da integração</strong><code>
+          {draft.endpoint || 'Gerenciado pela integração ChatGPT'}
+        </code><small>Configuração de exemplo; nenhum adapter ou login é executado.</small>
       </div>
     {:else}
       <div class="form-field">
@@ -215,17 +223,18 @@
           onchange={(value) => (draft.protocol = value)}
         />
       </div>
-      <label
-        >URL base<input
+      <label>
+        URL base<input
           aria-label="URL base"
           aria-describedby={`${formId}-endpoint-note`}
           type="url"
           bind:value={draft.endpoint}
           placeholder="https://gateway.example.invalid/v1"
           autocomplete="off"
-        /><small id={`${formId}-endpoint-note`}>HTTPS, ou HTTP local. Sem credenciais na URL.</small
-        ></label
-      >
+        /><small id={`${formId}-endpoint-note`}>
+          HTTPS, ou HTTP local. Sem credenciais na URL.
+        </small>
+      </label>
     {/if}
     {#if draft.kind === 'custom'}<div class="form-field">
         <span>Autenticação</span><Picker
@@ -238,18 +247,18 @@
           onchange={(value) => (draft.auth = value)}
         />
       </div>{/if}
-    {#if draft.auth === 'reference'}<label
-        >Referência da credencial<input
+    {#if draft.auth === 'reference'}<label>
+        Referência da credencial<input
           aria-label="Referência da credencial"
           aria-describedby={`${formId}-credential-note`}
           bind:value={draft.credentialRef}
           placeholder="cred:meu-provider"
           autocomplete="off"
           spellcheck="false"
-        /><small id={`${formId}-credential-note`}
-          >É um nome, não o valor secreto. Não acessa nenhum cofre.</small
-        ></label
-      >
+        /><small id={`${formId}-credential-note`}>
+          É um nome, não o valor secreto. Não acessa nenhum cofre.
+        </small>
+      </label>
     {:else if draft.auth === 'oauth'}<p class="inline-note">
         Login oficial via OAuth, quando implementado. Neste mock não há autenticação.
       </p>{/if}
@@ -272,29 +281,31 @@
               tools: true,
               reasoning: false,
             },
-          ])}><Plus size={15} />Adicionar modelo</button
+          ])}
       >
+        <Plus size={15} />Adicionar modelo
+      </button>
     </div>
     {#each draft.models as model, index (model.id)}
       <fieldset class="model-editor">
         <legend>Modelo {index + 1}</legend>
         <div class="field-grid">
-          <label
-            >Nome de exibição<input
+          <label>
+            Nome de exibição<input
               aria-label={`Nome do modelo ${index + 1}`}
               bind:value={model.name}
               maxlength="100"
-            /></label
-          >
-          <label
-            >Identificador no provider<input
+            />
+          </label>
+          <label>
+            Identificador no provider<input
               aria-label={`Identificador do modelo ${index + 1}`}
               bind:value={model.upstreamId}
               placeholder="org/modelo"
               maxlength="200"
               spellcheck="false"
-            /></label
-          >
+            />
+          </label>
         </div>
         <div class="check-group" role="group" aria-label={`Capacidades do modelo ${index + 1}`}>
           <label><input type="checkbox" bind:checked={model.streaming} />Streaming</label>
@@ -303,13 +314,13 @@
         </div>
         <div class="check-group" role="group" aria-label={`Variantes do modelo ${index + 1}`}>
           <span>Variantes</span>
-          {#each ['default', 'low', 'high'] as value (value)}<label
-              ><input
+          {#each ['default', 'low', 'high'] as value (value)}<label>
+              <input
                 type="checkbox"
                 checked={model.variants.includes(value)}
                 onchange={(event) => variant(index, value, event.currentTarget.checked)}
-              />{value}</label
-            >{/each}
+              />{value}
+            </label>{/each}
         </div>
         <button
           type="button"
@@ -317,8 +328,9 @@
           disabled={draft.models.length === 1}
           aria-label={`Remover modelo ${index + 1}`}
           onclick={() => (draft.models = draft.models.filter((m) => m.id !== model.id))}
-          ><X size={15} />Remover modelo</button
         >
+          <X size={15} />Remover modelo
+        </button>
       </fieldset>
     {/each}
     {#if errors.length}<div class="form-errors" role="alert">
@@ -332,8 +344,9 @@
       mensagem.
     </p>
     <div class="actions">
-      <button class="primary" type="submit" disabled={offline}>Salvar provider no mock</button
-      ><button type="button" onclick={() => (open = false)}>Cancelar</button>
+      <button class="primary" type="submit" disabled={offline}>
+        Salvar provider no mock
+      </button><button type="button" onclick={() => (open = false)}>Cancelar</button>
     </div>
   </form>
 </Modal>

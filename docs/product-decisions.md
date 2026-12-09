@@ -1490,6 +1490,10 @@ quando a política explícita de fila estiver configurada. Sem ativar execução
 - O gate e campanhas invocam `rustup run` com o pin numérico do repositório. O operador confirmou
   **1.99.1**, substituindo o pin antigo 1.98.1; não presumir o compilador efetivo a partir do arquivo.
   O helper não instala software nem muda defaults; componente ausente falha explicitamente.
+- Em 2026-12-08 o operador pediu o upgrade da stack. O pin do repositório passou de 1.99.1 para
+  **1.100.1**, nos dois arquivos que o desenvolvimento lê: `mise.toml` para o shell e
+  `rust-toolchain.toml` para o helper Cargo. O helper continua sem instalar toolchain e sem mudar
+  o default do `rustup`. As medições já registradas em 1.99.1 permanecem históricas.
 - A campanha delegada limita a dois jobs a compilação Cargo dentro de sua unidade transitória,
   evitando multiplicar compiladores no host compartilhado. Esse limite é do fixture de validação,
   não um default final de concorrência do produto, nem um hard limit de RSS do compilador.
@@ -1581,3 +1585,35 @@ da mutação. Isso não autentica clique, não impede outro peer do mesmo UID e 
   processo ainda não prova que a pessoa clicou. Um peer do mesmo UID recebe autoridade própria.
 - O loop do provider e o executor futuro não recebem essa autoridade. Tool call continua dado.
   `runtime.handle` chamado direto recusa a mutação e não altera a sessão. Isso não prova clique.
+
+## PD-65 — Companion mobile é PWA autenticada, sem app nativo
+
+**Data:** 7 de dezembro de 2026
+
+**Status:** aprovado pelo operador nesta conversa. Fixa a forma do companion e o critério para
+reabrir; não antecipa o Delivery 10, não autoriza implementação e não altera as seções 21, 34 e
+35 do plano.
+
+- O companion mobile é a mesma PWA servida pelo daemon, consumindo a sessão real por IPC
+  autenticado. Não é um segundo produto, um protótipo simulado nem uma UI que finge estado.
+- Escopo funcional: fila de atenção, status de sessão e trabalho, aprovar/negar, responder, ler
+  diff e validação, parar e retomar, trocar de sessão. Edição completa de código continua fora,
+  conforme a seção 21 do plano.
+- Distribuição por browser/PWA instalável. Não haverá app nativo iOS/Android, publicação em loja
+  nem push com o app fechado enquanto os critérios de reabertura abaixo não forem cumpridos. O
+  protótipo web atual continua mock e não conta como entrega desta decisão.
+- Acesso por loopback, Tailscale ou rede confiável, com bind explícito e nunca `0.0.0.0` por
+  padrão. Cada dispositivo recebe token de pareamento próprio e revogável. Relay de nuvem não é o
+  caminho padrão; se existir, exige decisão separada e não recebe conteúdo de sessão por padrão.
+- Offline mostra o último estado conhecido em leitura. Mutação não é enfileirada nem replicada às
+  cegas; ao reconectar, revalidar autorização, estado do recurso e aprovações pendentes, como em
+  PD-04 e PD-64.
+- Notificação com a PWA aberta é o limite atual. Push com a PWA fechada fica para investigação
+  posterior, sem promessa.
+- Reabrir a decisão somente quando: (1) a primeira jornada real de PD-02 estiver concluída;
+  (2) houver uso diário comprovado do companion por um período definido pelo operador; (3) um
+  recurso que a PWA não entrega — push confiável em iOS, execução em background, biometria ou
+  distribuição em loja — for a necessidade demonstrada; e (4) o operador autorizar explicitamente.
+  Reabrir não autoriza implementar.
+- Consequência: Web/PWA real continua no escopo dos Deliveries 10–15. Esta decisão não muda data,
+  não fecha delivery e não substitui os gates de segurança.

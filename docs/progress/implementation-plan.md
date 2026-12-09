@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-07, revisão 20.
+- **Atualizado:** 2026-12-08, revisão 25.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -14,7 +14,7 @@ Implementar o [plano de desenvolvimento](../development-plan.md), começando pel
 do Delivery 4 e depois pelas entregas seguintes. Fechar uma fatia não conclui o delivery nem o
 roadmap. Não há percentual de conclusão validado.
 
-- Rust **1.99.1**, conforme determinação do operador e `rust-toolchain.toml`.
+- Rust **1.100.1**, em `mise.toml` e em `rust-toolchain.toml`, desde o upgrade pedido em 2026-12-08. As medições anteriores neste arquivo continuam em 1.99.1.
 - `ToolCallRequested` continua inerte. Não ativar tools, inferência/contexto reais ou autonomia
   implicitamente como consequência desta tarefa; conferir autorização separada para cada etapa.
 - Sem merge/deploy. As autorizações anteriores de commit/push foram usadas no lote PD-55–61;
@@ -332,7 +332,7 @@ do harness. Não escolher defaults finais nem ranquear capacidade dos hosts com 
   todos os pontos de divisão, inclusive após expulsão do marcador da cauda de stdout. Sandbox offline
   Rust 1.99.1: daemon 94 testes e nove doctests (um ignorado), storage 201 testes e dois doctests
   (quatro medições ignoradas), `captured_process` 13/13 e clippy dos três crates `--all-targets
-  -D warnings` aprovado. Denylist segue parcial; não prova classificação geral ou execução segura.
+-D warnings` aprovado. Denylist segue parcial; não prova classificação geral ou execução segura.
   Gate integral/macOS e plano geral pendentes; tools e inferência reais inertes, sem publicação.
 
 - **Em andamento — defesa parcial de conteúdo DSA:** incluir cabeçalho PEM tradicional DSA na
@@ -520,7 +520,7 @@ do harness. Não escolher defaults finais nem ranquear capacidade dos hosts com 
   `IdentityTooLarge` e resposta de formato antigo, sem saída parcial. Sandbox offline Rust 1.99.1:
   daemon 94 testes e 9 doctests (um ignorado), protocolo 17, CLI 86 (dois ignorados), integração CLI
   45/45 e PTY 14/14; clippy `-p carapana-daemon -p carapana-protocol -p carapanan-cli --all-targets
-  -- -D warnings` passou. Compatibilidade com binário legado independente não foi testada; suítes
+-- -D warnings` passou. Compatibilidade com binário legado independente não foi testada; suítes
   legadas continuam ignoradas. O gate integral anterior falhou em seis testes `image_launcher` no
   namespace; não foi reexecutado nesta fatia. macOS e plano geral pendentes, sem tools ou publicação.
 
@@ -707,7 +707,7 @@ do harness. Não escolher defaults finais nem ranquear capacidade dos hosts com 
   incerto, bloqueia nova ação e reinspeciona pelo daemon real sem outro evento ou mudança de ordem.
   Sandbox offline Rust 1.99.1: `cargo test -p carapanan-cli --bin carapanan --locked --offline`
   82 aprovados e dois legados ignorados; `cargo test -p carapanan-cli --test tui_process --locked
-  --offline` 14/14. Sem teste vermelho prévio. É teste do estado TUI, não PTY de perda; igualdade de
+--offline` 14/14. Sem teste vermelho prévio. É teste do estado TUI, não PTY de perda; igualdade de
   sequência não autentica peer hostil. Gate integral/macOS e plano geral pendentes; tools inertes.
 
 - **Em andamento — respostas incompatíveis e perdidas na seleção paginada:** testar peer IPC
@@ -856,7 +856,7 @@ do harness. Não escolher defaults finais nem ranquear capacidade dos hosts com 
   sem versão apenas no índice zero, continuações condicionadas à sequência. Teste SQLite com duas
   conexões preserva ordem, texto e seleção de nove mensagens de 8 KiB e recusa continuação após novo
   enqueue; cobre fila vazia e cursores inválidos. Sandbox offline Rust 1.99.1: `cargo test -p
-  carapana-storage --locked --offline` 200 testes e dois doctests aprovados, quatro benchmarks
+carapana-storage --locked --offline` 200 testes e dois doctests aprovados, quatro benchmarks
   ignorados. Sem teste vermelho prévio. Lê snapshot e replay completos internamente; não limita
   bytes de item legado. IPC, limites efetivos de frame, CLI/TUI, concorrência de demais mutações,
   gate integral e macOS pendentes. Checkout `feat/delivery-2-local-ipc`, base `9cb6fdd`, com
@@ -1268,6 +1268,105 @@ do harness. Não escolher defaults finais nem ranquear capacidade dos hosts com 
   xattrs; o handshake do guardian tem limite bounded de 15 s. Foram adicionados Darwin goldens após
   revisão visual e timeout de 60 s para o caso de responsividade. `make verify` completo passou no
   Mac em 26/10, com 66 E2E, 27 Vitest, 11 Python, testes Rust/doctests, Clippy, fmt e build.
+
+## Próxima fatia proposta — primeira tarefa real ponta a ponta (não iniciada)
+
+**Estado:** proposta, não iniciada. Não autoriza execução, provider real, tool real, commit nem
+push. É a primeira das três jornadas de PD-02, não o gate inteiro. O teste de aceite do gate 2 já
+está no repositório, ignorado por padrão; executá-lo mostra o vermelho esperado.
+
+### Objetivo
+
+Provar uma única jornada completa numa sessão local — corrigir um bug e validar com teste —
+usando o daemon, a autenticação ChatGPT já existente e as primitivas já implementadas, sob o
+preset Perguntar. A automação usa servidor HTTP falso; a inferência real é execução manual do
+operador, como no smoke de `9cb6fdd`.
+
+### Cenário de aceite
+
+Fixture: repositório pequeno com um teste que falha por um bug de uma linha. Sem rede além do
+provider, sem worktree e sem segundo repositório.
+
+1. A CLI abre a fixture, cria ou retoma a sessão em Perguntar e mostra `Próxima mensagem` com
+   provider, modelo e variante.
+2. A pessoa pede para corrigir o teste que falha.
+3. O agente lê o teste e o arquivo relevante pelo leitor seguro. Nenhum arquivo de nome sensível
+   e nenhum conteúdo classificado chega ao provider, à UI, ao log ou a artifact.
+4. O agente propõe uma edição atômica exata e o comando de validação exato. Nada é aplicado ainda.
+5. Negar mantém o workspace byte a byte e não inicia processo. Aprovar aplica somente a proposta
+   e roda somente o comando aprovado, sob supervisor, com timeout e cancelamento.
+6. O teste passa. A sessão registra eventos, diff e resultado, e a conclusão não afirma mais do
+   que foi verificado.
+7. Matar o daemon durante a edição e durante o comando. Ao reiniciar, a sessão recupera em pausa,
+   não repete efeito incerto, não deixa edição parcial e invalida aprovações pendentes.
+8. Outra conexão IPC não consome a aprovação emitida pela primeira, estendendo PD-64 ao fluxo
+   real.
+
+### Critérios de aceite
+
+- [ ] AC-1: um teste E2E headless cobre os passos 1–6 a partir de checkout limpo e falha se
+      qualquer mutação ocorrer sem aprovação.
+- [ ] AC-2: hash do workspace antes/depois prova que negar não altera nada e que aprovar aplica
+      exatamente a proposta.
+- [ ] AC-3: marcador sintético de segredo em arquivo comum e em `.env` não aparece em UI, log,
+      artifact, evento SQLite nem payload do provider; a recusa é fechada.
+- [ ] AC-4: dois pontos de SIGKILL (edição e comando) recuperam em pausa, sem replay e sem
+      estado parcial.
+- [ ] AC-5: aprovação emitida por uma conexão não é consumida por outra; o segundo tentante
+      recebe `already_resolved`.
+- [ ] AC-6: comando fora da proposta, ou com alvo diferente, é recusado sem executar.
+- [ ] AC-7: `make verify` integral verde e execução manual no Mac pelo operador, com evidência
+      datada e SHA.
+- [ ] AC-8: nenhum default muda para Yolo; a fatia roda em Perguntar, com aprovação para toda
+      ação com efeito.
+
+### Fora de escopo
+
+- Fechar Deliveries 3–4 ou o gate de PD-02; faltam as outras duas jornadas.
+- Auto/Policy, subagents, MCP, skills, context engine/compaction, multi-provider e troca de
+  modelo em execução.
+- Worktrees, multi-repo, Web/PWA real e companion mobile (PD-65).
+- Shell genérico, terminal interativo, deploy, merge, push, automações e execução em background.
+- Retry automático de inferência, comando ou edição.
+- Qualquer credencial de terceiro fora de PD-62.
+
+### Dependências e ordem
+
+O diagnóstico estático de 8/dez/2026, sem build nem teste, mediu a distância de cada gate. A
+ordem abaixo substitui "conteúdo → approval → tools → recovery":
+
+1. **Conteúdo/segredos — curto.** As primitivas já existem e são testadas: marcadores PEM com
+   scanner de stream, denylist de path, redaction de `Debug`, scan de request/response IPC e de
+   output de processo. Falta um classificador de formas conhecidas (API key, token, senha, valor
+   de environment) e uma fronteira única "desconhecido = não seguro" aplicada em
+   `decide_queued_turn` e nos demais sinks. Não depende do loop do agente.
+2. **Origem do approval — curto/médio.** A capacidade por conexão existe, mas
+   `with_local_control` minta, abre, aprova e executa na mesma chamada; o próprio código diz que
+   isso não prova clique. Falta o passo real do operador entre abrir e aprovar, e o teste "sem
+   clique, sem efeito". O teste de aceite está em `crates/carapana-daemon/src/ipc.rs` como
+   `gate_2_mutation_without_operator_click_must_not_run`, ignorado por padrão e **vermelho hoje**:
+   `cargo test -p carapana-daemon gate_2_mutation_without_operator_click -- --ignored`.
+   Remover o `#[ignore]` faz parte de fechar o gate, não de apagar o teste.
+3. **Recovery de execução — médio.** Recovery de sessão e cleanup do guardian já existem; falta a
+   prova persistida de término (tentativa, boot id/identidade de cgroup) e o estado de recovery
+   correspondente. Desenhar o schema/journal **antes** do caminho de comando; a prova entra junto
+   com o comando, não depois.
+4. **Tools na jornada real — longo.** É o maior bloco: catálogo/schema para o provider,
+   dispatcher, formatação de resultado, multi-turn, cancelamento e approval por tool. Começar
+   read-only, depois uma edição, depois um comando.
+
+A fatia começa quando os gates 1 e 2 tiverem teste próprio. Qualquer gate sem prova bloqueia a
+fatia inteira, não só a parte correspondente.
+
+Dois verdes falsos: teste verde no gate 1 não prova classificador; teste verde no gate 2 não prova
+clique. O gate 2 tem um teste vermelho de propósito; `make verify` continua verde enquanto ele
+estiver ignorado.
+
+### Evidência a registrar
+
+Comando, SHA, fixture, hashes antes/depois, saída dos testes de crash, resultado do `make verify`
+e o que não foi provado (por exemplo, inspeção humana, macOS, conta diferente de provider). Não
+publicar sem autorização.
 
 ## Bloqueios e próxima ação
 
@@ -2396,7 +2495,7 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   houve execução vermelha anterior; Debug não protege acesso direto, serialização ou outros segredos.
   Gate integral e macOS pendentes; provider real e tools inertes.
 - **Verificação parcial — lint web no checkout atual:** `pnpm --config.verify-deps-before-run=false
-  lint` passou em sandbox offline e somente leitura: Biome verificou 36 arquivos e ESLint concluiu
+lint` passou em sandbox offline e somente leitura: Biome verificou 36 arquivos e ESLint concluiu
   sem avisos. Sem instalação; não equivale ao gate completo nem ativa tools. Nenhuma fatia funcional
   nova nesta etapa; próxima ação é encontrar jornada independente verificável sem presumir a decisão
   de autenticação, mantendo o gate de conteúdo fechado.
@@ -2441,7 +2540,7 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   já gravado na fila. Sem catálogo resolvido, a resposta é `provider_unavailable` e nenhum pedido
   é montado. Com catálogo de teste, `decide_queued_turn` monta o pedido e o descarta. A resposta
   não contém o texto. Reiniciar o daemon pelo mesmo banco pede a permissão de novo. Enfileirar
-  um   bloco de chave privada PGP continua recusado. Nada foi
+  um bloco de chave privada PGP continua recusado. Nada foi
   enviado a um provider. Teste `queued_turn_requires_share_consent_and_drops_a_resolved_request`
   passou com `TMPDIR=/var/tmp`.
 - **Verificado na TUI — confirmação de compartilhamento, 2026-12-03:** na sessão
@@ -2494,7 +2593,7 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   resposta é `unauthenticated_origin` e a sessão não muda. O teste
   `direct_handle_does_not_mutate_without_the_connection_desk` passou. A mesma criação, dentro da
   mesa, ainda cria a sessão. Isso não prova clique. Um peer do mesmo UID continua com a própria
-  mesa. Saída sem marcador continua sem classificação.   `make verify-rust` chegou ao `cargo test`
+  mesa. Saída sem marcador continua sem classificação. `make verify-rust` chegou ao `cargo test`
   com `TMPDIR=/var/tmp` e os descritores 3–255 fechados; os testes do daemon passaram e a suíte
   PTY falhou uma vez em `should_block_removal_after_real_terminal_resize`, com o texto já no
   buffer. O teste isolado passou. Uma segunda execução completa falhou noutro teste PTY,
@@ -2505,10 +2604,49 @@ carapanan-cli --locked` passou no Linux com dois avisos de código não utilizad
   árvore, com `TMPDIR=/var/tmp` e os descritores herdados 3–255 fechados antes do `make`:
   fmt, clippy, testes e build. A suíte PTY ficou 18/18 e o teste do descritor do guardião
   passou. `verify-web` não rodou. O CI remoto não foi consultado. Nada foi enviado.
-- **Próxima ação:** manter a saída sem marcador fora de UI, log, artefato e provider. A ausência
-  de marcador não torna a saída segura. O clique real e o peer do mesmo UID continuam sem prova.
-  Manter tool call como dado. A validação do Mac e os workloads representativos seguem com os
-  responsáveis já indicados. Manter este arquivo porque o plano amplo continua parcial.
+- **Verificado no Mac Mini — gate Rust, 2026-12-07:** host Mac Mini, macOS 27.2.1
+  arm64, Rust `1.99.1` via `rustup run`. Checkout novo em
+  `~/projects/harness-by-eufrasio-carapanan`, branch `feat/delivery-2-local-ipc`, base
+  `ff5516c3d0e3002761861b4441fb139a862a801a`. O SHA publicado sozinho não compilou: o teste
+  `process_io_diagnostics_do_not_expose_nested_content` usa `execution_approval`, que só existe
+  em Linux. Com três correções locais ainda sem commit, `make verify-rust` saiu 0. `TMPDIR` ficou
+  em `~/Library/Caches/carapanan-verify` e os descritores 3–255 foram fechados antes do `make`.
+  fmt, os 11 testes de script, clippy, testes e build passaram. A suíte PTY ficou 18/18. O teste
+  do descritor do guardião passou. Ignorados de propósito: o diagnóstico de frame IPC, medições
+  de release e duas fixtures de grupo de processo. Testes de cgroup e Bubblewrap não entram
+  neste binário porque estão limitados a Linux. `verify-web` não rodou. O CI remoto não foi
+  consultado. Nada foi enviado. As correções, nos dois checkouts: a asserção aninhada de
+  `execution_approval` fica em `target_os = "linux"`; o teste de lote de leitura alterna
+  escrita e `poll` porque o buffer do socket do macOS não cabe um frame de 64 KiB; o teste de
+  ambiente compara o filho com um Python de ambiente vazio, porque o `/usr/bin/python3` da Apple
+  cria variáveis de locale e SDK depois do `exec`. Os valores não entram na mensagem de falha.
+  No Linux, esse teste de ambiente e os dois testes do daemon passaram de novo; o `make
+verify-rust` completo não foi reexecutado depois dessas três correções.
+- **Upgrade da stack, 2026-12-08:** `git pull --rebase` em `feat/delivery-2-local-ipc` e em
+  `main` não trouxe commit novo. `origin/main` segue `24e1c9c`; o HEAD publicado da feature
+  segue `ff5516c`. A árvore local sobe Node para 26.14.0, pnpm para 12.26.0 e Rust para
+  1.100.1, os três em `mise.toml`. O helper Cargo lê o mesmo Rust em `rust-toolchain.toml`. `make verify-web` saiu 0: format, lint, check, 27 Vitest, build e 66
+  E2E. `make verify-rust` saiu 0 na mesma árvore, com `TMPDIR=/var/tmp` e os descritores 3–255
+  fechados: fmt, unittest dos scripts, clippy, testes e build. A suíte PTY ficou 18/18. O CI
+  remoto não foi consultado. Nada foi enviado. TypeScript permanece 6.0.3 porque os peers de
+  typescript-eslint e svelte-check não aceitam a linha 7. Pacotes com menos de 24 h no registry
+  do pnpm ficaram na versão anterior: `@lucide/svelte` 1.88.0, `@sveltejs/kit` 3.5.0,
+  typescript-eslint 8.74.0, eslint-plugin-better-tailwindcss 4.11.0 e Vite 8.4.1. O link da
+  marca passou a usar `resolve('/')` do SvelteKit. Oito snapshots desktop mudaram só no glifo
+  do ícone de dispositivos. As três correções do Mac e o direcionamento da próxima fatia
+  continuam nesta árvore, sem commit. O checkout do Mac Mini não recebeu este upgrade.
+- **Próxima ação:** a árvore do upgrade, das correções do Mac e do direcionamento está sem
+  commit. A próxima fatia de produto continua a "primeira tarefa real ponta a ponta", começando
+  pelo gate 1 (classificador de conteúdo). O teste
+  `gate_2_mutation_without_operator_click_must_not_run` segue ignorado e vermelho de propósito.
+  Manter a saída sem marcador fora de UI, log, artefato e provider. A ausência de marcador não
+  torna a saída segura. O clique real e o peer do mesmo UID continuam sem prova. Manter tool
+  call como dado. Manter este arquivo porque o plano amplo continua parcial.
+- **Direcionamento 2026-12-08:** a próxima fatia é a "primeira tarefa real ponta a ponta", na
+  ordem do diagnóstico: gate 1 (classificador de conteúdo) → gate 2 (clique real; o teste
+  `gate_2_mutation_without_operator_click_must_not_run` é vermelho hoje) → desenho da prova de
+  término do gate 4 → loop de tools (gate 3). Nada disso autoriza execução, provider real, tool
+  real, commit ou push.
 
 Remover este registro somente quando o escopo acima estiver concluído e o resultado, evidências,
 decisões e limitações estiverem preservados nos documentos permanentes; não ao terminar uma fatia.

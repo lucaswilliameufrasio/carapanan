@@ -13,11 +13,11 @@ compara-o à implementação atual na mesma base sintética, 10 sessões com 100
 fixtures independentes, após aquecimento, mede cinco chamadas de cada caminho alternadas na ordem
 snapshot/replay. Tempos em microssegundos:
 
-| Rodada | Snapshot sem replay | Com replay |
-|---|---|---|
-| 0 | 961, 952, 957, 956, 951 | 2846, 2832, 2838, 2834, 2837 |
-| 1 | 960, 951, 953, 949, 946 | 2841, 2834, 2815, 2822, 2834 |
-| 2 | 1931, 1496, 1574, 1508, 1831 | 5144, 4548, 3851, 4821, 4489 |
+| Rodada | Snapshot sem replay          | Com replay                   |
+| ------ | ---------------------------- | ---------------------------- |
+| 0      | 961, 952, 957, 956, 951      | 2846, 2832, 2838, 2834, 2837 |
+| 1      | 960, 951, 953, 949, 946      | 2841, 2834, 2815, 2822, 2834 |
+| 2      | 1931, 1496, 1574, 1508, 1831 | 5144, 4548, 3851, 4821, 4489 |
 
 Nesse cenário limitado, o replay foi aproximadamente três vezes mais lento em cada rodada; a terceira
 teve latências mais altas nos dois caminhos. A ordem fixa e o host compartilhado limitam inferências.
@@ -50,11 +50,11 @@ dois replays, além da reutilização enquanto enfileirado.
 
 Após a mudança, a mesma comparação pareada da seção anterior (novos fixtures, ordem fixa) obteve:
 
-| Rodada | Snapshot sem replay (µs) | Com replay (µs) |
-|---|---|---|
-| 0 | 994, 976, 961, 966, 958 | 2728, 2694, 2683, 2692, 2685 |
-| 1 | 975, 955, 953, 943, 947 | 2686, 2704, 2677, 2681, 2663 |
-| 2 | 958, 941, 943, 952, 942 | 2676, 2665, 2693, 2671, 2694 |
+| Rodada | Snapshot sem replay (µs) | Com replay (µs)              |
+| ------ | ------------------------ | ---------------------------- |
+| 0      | 994, 976, 961, 966, 958  | 2728, 2694, 2683, 2692, 2685 |
+| 1      | 975, 955, 953, 943, 947  | 2686, 2704, 2677, 2681, 2663 |
+| 2      | 958, 941, 943, 952, 942  | 2676, 2665, 2693, 2671, 2694 |
 
 As medianas dos 15 valores com replay foram 2838 µs antes e 2685 µs depois, redução observada de
 5,4%; uma rodada anterior sofreu interferência visível. Não houve pareamento antes/depois no mesmo

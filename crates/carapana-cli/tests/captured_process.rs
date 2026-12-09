@@ -71,29 +71,48 @@ fn assert_group_gone(id: u32) {
     }
 }
 
+fn empty_environment_probe() -> std::process::Output {
+    // CPython and Apple's python3 can set locale and SDK variables after exec
+    // even when the parent environment was cleared. That baseline is not the
+    // parent environment. Values stay out of the assertion text.
+    std::process::Command::new("/usr/bin/python3")
+        .args([
+            "-I",
+            "-c",
+            "import os\nrows = sorted((key, value) for key, value in os.environb.items() if key != b'LC_CTYPE')\nos.write(1, b'\\n'.join(key + b'=' + value for key, value in rows))\nos.write(2, os.environb.get(b'LC_CTYPE', b''))",
+        ])
+        .env_clear()
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn should_not_pass_the_parent_environment_to_a_captured_process() {
     let fixture = Fixture::new();
     let mut supervisor = supervisor();
-    // CPython may set LC_CTYPE=C.UTF-8 after exec when the process environment is empty.
-    // Any other variable is the parent environment reaching the child.
-    let script = "import os\nopen('group','w').write(str(os.getpgrp()))\nextra = [key for key in os.environb if key != b'LC_CTYPE']\nos.write(1, b'\\n'.join(extra))\nos.write(2, os.environb.get(b'LC_CTYPE', b''))";
+    let baseline = empty_environment_probe();
+    assert!(baseline.status.success());
+    assert!(
+        baseline.stderr.is_empty() || baseline.stderr == b"C.UTF-8",
+        "interpreter baseline locale was not the empty-environment locale"
+    );
+    let script = "import os\nopen('group','w').write(str(os.getpgrp()))\nrows = sorted((key, value) for key, value in os.environb.items() if key != b'LC_CTYPE')\nos.write(1, b'\\n'.join(key + b'=' + value for key, value in rows))\nos.write(2, os.environb.get(b'LC_CTYPE', b''))";
     let output = supervisor
         .run_captured_owned_process(
             "synthetic-session",
             fixture.spec(script),
-            settings(1024, Duration::from_secs(5)),
+            ProcessCaptureSettings::new(4096, 64, 8192, Duration::from_secs(5)).unwrap(),
             || false,
         )
         .unwrap();
     assert_eq!(output.end(), CapturedProcessEnd::Exited);
     assert_eq!(output.exit_code(), Some(0));
     assert!(
-        output.stdout_tail().is_empty(),
-        "captured process received an environment"
+        output.stdout_tail() == baseline.stdout.as_slice(),
+        "captured process environment differed from an empty parent environment"
     );
     assert!(
-        output.stderr_tail().is_empty() || output.stderr_tail() == b"C.UTF-8",
+        output.stderr_tail() == baseline.stderr.as_slice(),
         "captured process received a parent locale"
     );
     assert_group_gone(fixture.group());

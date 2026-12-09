@@ -36,9 +36,9 @@
   </aside>
   <div class="update-release">
     <div>
-      <small>Versão na prévia</small><strong
-        >{state.status === 'installed' ? updateVersion(state) : '0.0.0-demo'}</strong
-      >
+      <small>Versão na prévia</small><strong>
+        {state.status === 'installed' ? updateVersion(state) : '0.0.0-demo'}
+      </strong>
     </div>
     <div><small>Nova versão · {state.channel}</small><strong>{updateVersion(state)}</strong></div>
   </div>
@@ -89,45 +89,46 @@
           ? 'aprovados no mock'
           : 'não verificados · mock'}
     </p>
-    <small
-      >{release.rollback
+    <small>
+      {release.rollback
         ? 'Rollback compatível nesta fixture.'
-        : 'Esta fixture não permite rollback automático: uma migração incompatível exige recuperação planejada.'}</small
-    >
+        : 'Esta fixture não permite rollback automático: uma migração incompatível exige recuperação planejada.'}
+    </small>
   </section>
   <div class="actions flex-wrap max-[740px]:[&>button]:min-h-11">
     {#if state.status === 'available'}
-      <button class="primary" disabled={offline} onclick={() => action({ type: 'now' })}
-        >Atualizar agora · mock</button
-      >
-      <button disabled={offline} onclick={() => action({ type: 'schedule' })}
-        >Ao terminar a tarefa</button
-      >
+      <button class="primary" disabled={offline} onclick={() => action({ type: 'now' })}>
+        Atualizar agora · mock
+      </button>
+      <button disabled={offline} onclick={() => action({ type: 'schedule' })}>
+        Ao terminar a tarefa
+      </button>
     {:else if state.status === 'scheduled'}
-      <button class="primary" disabled={offline} onclick={() => action({ type: 'idle' })}
-        >Simular término da tarefa e fila</button
-      >
-      <button disabled={offline} onclick={() => action({ type: 'now' })}
-        >Preparar agora · mock</button
-      >
+      <button class="primary" disabled={offline} onclick={() => action({ type: 'idle' })}>
+        Simular término da tarefa e fila
+      </button>
+      <button disabled={offline} onclick={() => action({ type: 'now' })}>
+        Preparar agora · mock
+      </button>
     {:else if state.status === 'verifying'}
-      <button class="primary" disabled={offline} onclick={() => action({ type: 'verify' })}
-        ><ShieldCheck size={16} />Simular verificação</button
-      >
+      <button class="primary" disabled={offline} onclick={() => action({ type: 'verify' })}>
+        <ShieldCheck size={16} />Simular verificação
+      </button>
     {:else if state.status === 'ready'}
-      {#if state.busy}<button disabled={offline} onclick={() => action({ type: 'idle' })}
-          >Simular ponto seguro</button
-        >{/if}
+      {#if state.busy}<button disabled={offline} onclick={() => action({ type: 'idle' })}>
+          Simular ponto seguro
+        </button>{/if}
       <button
         class="primary"
         disabled={offline || state.busy}
         onclick={() => action({ type: 'activate' })}
-        ><RefreshCw size={16} />Simular reinício e retomada</button
       >
+        <RefreshCw size={16} />Simular reinício e retomada
+      </button>
     {:else if state.status === 'installed' && release.rollback}
-      <button disabled={offline} onclick={() => action({ type: 'rollback' })}
-        >Simular rollback</button
-      >
+      <button disabled={offline} onclick={() => action({ type: 'rollback' })}>
+        Simular rollback
+      </button>
     {/if}
     <button onclick={() => action({ type: 'later' })}>Lembrar depois</button>
   </div>

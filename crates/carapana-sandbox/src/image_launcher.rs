@@ -344,7 +344,7 @@ pub fn run_image_helper() -> Result<(), ImageLauncherError> {
         rustix::io::fcntl_setfd(file.descriptor(), rustix::io::FdFlags::empty())
             .map_err(|_| ImageLauncherError::ExecFailed)?;
     }
-    match nix::unistd::fexecve(backend.as_raw_fd(), &argv, &[] as &[CString]) {
+    match nix::unistd::fexecve(&backend, &argv, &[] as &[CString]) {
         Ok(never) => match never {},
         Err(_) => Err(ImageLauncherError::ExecFailed),
     }

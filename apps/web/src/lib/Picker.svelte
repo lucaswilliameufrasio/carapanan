@@ -88,9 +88,9 @@
           open = false;
         }}
       >
-        <span class="grow"
-          ><strong>{item.label}</strong>{#if item.detail}<small>{item.detail}</small>{/if}</span
-        >
+        <span class="grow">
+          <strong>{item.label}</strong>{#if item.detail}<small>{item.detail}</small>{/if}
+        </span>
         {#if item.value === value}<Check size={18} aria-hidden="true" />{/if}
       </button>
     {/each}

@@ -699,7 +699,11 @@ impl WorkspaceFileMetadata {
                 ));
             }
 
-            let digest = format!("{:x}", hasher.finalize());
+            let finished = hasher.finalize();
+            let mut digest = String::with_capacity(finished.len() * 2);
+            for byte in finished.as_slice() {
+                digest.push_str(&format!("{byte:02x}"));
+            }
             Ok(Self::from_stat(
                 relative_path,
                 &final_metadata,

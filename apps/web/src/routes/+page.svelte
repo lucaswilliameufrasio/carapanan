@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { onMount, tick } from 'svelte';
   import Activity from '@lucide/svelte/icons/activity';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -349,12 +350,12 @@
   });
 </script>
 
-<svelte:head
-  ><title>Carapanã — Delivery 0</title><meta
+<svelte:head>
+  <title>Carapanã — Delivery 0</title><meta
     name="description"
     content="Protótipo interativo local do Carapanã. Sem runtime ou execução real."
-  /></svelte:head
->
+  />
+</svelte:head>
 <svelte:window onkeydown={keydown} />
 
 <noscript>Este protótipo interativo precisa de JavaScript. Nenhum comando será executado.</noscript>
@@ -368,8 +369,10 @@
       aria-expanded={menuOpen}
       onclick={() => {
         menuOpen = !menuOpen;
-      }}><Menu size={20} /></button
+      }}
     >
+      <Menu size={20} />
+    </button>
     <button
       class="icon-button desktop-only"
       aria-label={t(sidebarCollapsed ? 'showSidebar' : 'hideSidebar')}
@@ -383,24 +386,26 @@
           aria-hidden="true"
         />{/if}
     </button>
-    <a class="brand" href="/" aria-label="Carapanã"
-      ><img src="/mosquito.svg" alt="" width="38" height="38" aria-hidden="true" /><strong
-        >carapanã</strong
-      ></a
-    >
-    <span class="prototype-badge"
-      >Delivery 0 <span class="desktop-only">/ {t('prototype')}</span></span
-    >
+    <a class="brand" href={resolve('/')} aria-label="Carapanã">
+      <img src="/mosquito.svg" alt="" width="38" height="38" aria-hidden="true" /><strong>
+        carapanã
+      </strong>
+    </a>
+    <span class="prototype-badge">
+      Delivery 0 <span class="desktop-only">/ {t('prototype')}</span>
+    </span>
     <div class="header-right">
-      <button class="icon-button mobile-only" aria-label={t('command')} onclick={openPalette}
-        ><Search size={18} /></button
-      >
+      <button class="icon-button mobile-only" aria-label={t('command')} onclick={openPalette}>
+        <Search size={18} />
+      </button>
       <button
         class="search-button desktop-only"
         onclick={() => {
           openPalette();
-        }}><Search size={15} />{t('command')}<kbd>Ctrl/⌘ P</kbd></button
-      ><Picker
+        }}
+      >
+        <Search size={15} />{t('command')}<kbd>Ctrl/⌘ P</kbd>
+      </button><Picker
         class="theme-control"
         label={t('theme')}
         value={theme}
@@ -415,16 +420,19 @@
   </header>
 
   {#if !update.hidden}<div class="update-banner">
-      <button class="plain-button" onclick={() => (modal = 'updates')}
-        ><Download size={15} /><span>{updateLabels[update.status]}</span><small>mock</small
-        ><ChevronRight size={15} /></button
-      >
+      <button class="plain-button" onclick={() => (modal = 'updates')}>
+        <Download size={15} /><span>{updateLabels[update.status]}</span><small>
+          mock
+        </small><ChevronRight size={15} />
+      </button>
       <button
         class="icon-button"
         aria-label="Lembrar atualização depois"
         title="Lembrar depois"
-        onclick={() => (update = reduceUpdate(update, { type: 'later' }))}><X size={15} /></button
+        onclick={() => (update = reduceUpdate(update, { type: 'later' }))}
       >
+        <X size={15} />
+      </button>
     </div>{/if}
 
   <div class="app-body">
@@ -435,15 +443,17 @@
       class="sidebar"
     >
       <div class="sidebar-heading">
-        <button class="plain-button" onclick={() => openView('sessions')}
-          ><FolderOpen size={16} />{t('sessions')}</button
-        ><button
+        <button class="plain-button" onclick={() => openView('sessions')}>
+          <FolderOpen size={16} />{t('sessions')}
+        </button><button
           class="icon-button"
           aria-label={l.newSession}
           onclick={() => {
             modal = 'active';
-          }}><Plus size={18} /></button
+          }}
         >
+          <Plus size={18} />
+        </button>
       </div>
       <div class="sidebar-section-label">
         <span class="attention-dot"></span>{t('attention')}<span class="count">1</span>
@@ -452,35 +462,39 @@
           class:active={view === 'session' && sessionName === s.name}
           class="session-button"
           onclick={() => chooseSession(s.id)}
-          ><span class="session-line"
-            ><strong>{s.name}</strong><span class="attention-symbol">!</span></span
-          ><span>{s.title}</span><small>{s.status}</small></button
-        >{/each}
+        >
+          <span class="session-line">
+            <strong>{s.name}</strong><span class="attention-symbol">!</span>
+          </span><span>{s.title}</span><small>{s.status}</small>
+        </button>{/each}
       <div class="sidebar-section-label">{t('running')}</div>
       {#each demo.sessions.filter((s) => !s.attention) as s (s.id)}<button
           class:active={view === 'session' && sessionName === s.name}
           class="session-button"
           onclick={() => chooseSession(s.id)}
-          ><span class="session-line"
-            ><strong>{s.name}</strong><span class="status-dot"></span></span
-          ><span>{s.title}</span><small>{s.status} · {s.time}</small></button
-        >{/each}
+        >
+          <span class="session-line">
+            <strong>{s.name}</strong><span class="status-dot"></span>
+          </span><span>{s.title}</span><small>{s.status} · {s.time}</small>
+        </button>{/each}
       <nav class="navigation" aria-label={t('settings')}>
         {#each navigation as item (item.id)}<button
             aria-label={t(item.key)}
             class:active={view === item.id}
             onclick={() => openView(item.id)}
-            ><item.icon size={17} />{t(item.key)}{#if item.id === 'mcp'}<small>3</small
-              >{/if}</button
-          >{/each}
+          >
+            <item.icon size={17} />{t(item.key)}{#if item.id === 'mcp'}<small>3</small>{/if}
+          </button>{/each}
       </nav>
       <div class="sidebar-footer">
         <Monitor size={15} /><span>Local · mock</span><button
           class="plain-button"
           onclick={() => {
             modal = 'keyboard';
-          }}>?</button
+          }}
         >
+          ?
+        </button>
       </div>
     </aside>
 
@@ -497,9 +511,12 @@
             }}
           />
         </div>
-        <button class="plain-button" onclick={() => dispatch({ type: 'scenario', id: ui.scenario })}
-          >{l.reset}</button
-        ><span class="desktop-only">{l.noExecution}</span>
+        <button
+          class="plain-button"
+          onclick={() => dispatch({ type: 'scenario', id: ui.scenario })}
+        >
+          {l.reset}
+        </button><span class="desktop-only">{l.noExecution}</span>
       </div>
 
       {#if view === 'sessions' || (mobileHome && view === 'session')}
@@ -513,15 +530,17 @@
             <button
               onclick={() => {
                 modal = 'active';
-              }}><Plus size={17} />{l.newSession}</button
+              }}
             >
+              <Plus size={17} />{l.newSession}
+            </button>
           </div>
           {#if ui.scenario === 'empty'}<div class="empty-state">
               <FolderOpen size={36} />
               <p>{l.noExecution}</p>
-              <button class="primary" onclick={() => chooseSession('sample-api')}
-                >{l.openMock}</button
-              >
+              <button class="primary" onclick={() => chooseSession('sample-api')}>
+                {l.openMock}
+              </button>
             </div>{:else}
             <button
               class="attention-session"
@@ -529,22 +548,24 @@
                 mobileHome = false;
                 view = 'session';
               }}
-              ><span class="attention-symbol">!</span><span class="grow"
-                ><strong>{sessionName}</strong><span>{scenario.summary}</span><small
-                  >Auto · GPT · mock</small
-                ></span
-              ><ChevronRight size={20} /></button
             >
+              <span class="attention-symbol">!</span><span class="grow">
+                <strong>{sessionName}</strong><span>{scenario.summary}</span><small>
+                  Auto · GPT · mock
+                </small>
+              </span><ChevronRight size={20} />
+            </button>
             <h2 class="dashboard-group">{t('running')}</h2>
             {#each demo.sessions.filter((s) => !s.attention) as s (s.id)}<button
                 class="dashboard-session"
                 onclick={() => chooseSession(s.id)}
-                ><span class="status-dot"></span><span class="grow"
-                  ><strong>{s.name}</strong><span>{s.title}</span><small
-                    >{s.status} · {s.time}</small
-                  ></span
-                ><ChevronRight size={20} /></button
-              >{/each}
+              >
+                <span class="status-dot"></span><span class="grow">
+                  <strong>{s.name}</strong><span>{s.title}</span><small>
+                    {s.status} · {s.time}
+                  </small>
+                </span><ChevronRight size={20} />
+              </button>{/each}
           {/if}
         </section>
       {:else if view === 'session'}
@@ -555,25 +576,31 @@
               aria-label={l.backSessions}
               onclick={() => {
                 mobileHome = true;
-              }}><ChevronDown size={18} /></button
-            ><FolderOpen size={18} />
+              }}
+            >
+              <ChevronDown size={18} />
+            </button><FolderOpen size={18} />
             <h1>{sessionName}</h1>
             <span class="branch"><GitBranch size={14} />feature/refresh-token</span>
           </div>
           <div class="session-actions">
-            <span class:warning={scenario.attention} class="status-label"
-              ><span class="status-dot"></span>{scenario.status}</span
-            ><button
+            <span class:warning={scenario.attention} class="status-label">
+              <span class="status-dot"></span>{scenario.status}
+            </span><button
               class="icon-button"
               aria-label={t('pause')}
               disabled={!online}
-              onclick={() => dispatch({ type: 'pause' })}><Pause size={17} /></button
-            ><button
+              onclick={() => dispatch({ type: 'pause' })}
+            >
+              <Pause size={17} />
+            </button><button
               class="icon-button danger"
               aria-label={t('stop')}
               disabled={!online}
-              onclick={() => dispatch({ type: 'stop' })}><Square size={15} /></button
+              onclick={() => dispatch({ type: 'stop' })}
             >
+              <Square size={15} />
+            </button>
           </div>
         </header>
         <div
@@ -581,17 +608,22 @@
           data-profile={ui.executing.profile}
           data-effort={ui.executing.variant}
         >
-          <span>{t('executing')} <strong>{profileName(ui, ui.executing.profile)}</strong></span
-          ><span>{modelName(ui.executing.model)} <code>{ui.executing.variant}</code></span><span
-            class="grow"
-          ></span><button class="plain-button" onclick={() => openView('resources')}
-            ><Cpu size={14} />742 MiB</button
-          ><span>{l.context} <strong>31%</strong></span><span
-            class:warning={ui.scenario === 'sandbox'}
-            ><Shield size={14} />{ui.scenario === 'sandbox'
-              ? 'Sandbox unavailable · mock'
-              : 'Sandbox · mock'}</span
+          <span>
+            {t('executing')} <strong>{profileName(ui, ui.executing.profile)}</strong>
+          </span><span>
+            {modelName(ui.executing.model)} <code>{ui.executing.variant}</code>
+          </span><span class="grow"></span><button
+            class="plain-button"
+            onclick={() => openView('resources')}
           >
+            <Cpu size={14} />742 MiB
+          </button><span>{l.context} <strong>31%</strong></span><span
+            class:warning={ui.scenario === 'sandbox'}
+          >
+            <Shield size={14} />{ui.scenario === 'sandbox'
+              ? 'Sandbox unavailable · mock'
+              : 'Sandbox · mock'}
+          </span>
         </div>
         <nav class="session-tabs" aria-label={t('conversation')}>
           {#each tabs as item (item.id)}<button
@@ -600,10 +632,13 @@
               onclick={() => {
                 tab = item.id;
               }}
-              ><item.icon size={16} />{t(item.key)}{#if item.id === 'changes'}<span
-                  class="diff-count">+124 −38</span
-                >{/if}</button
-            >{/each}
+            >
+              <item.icon size={16} />{t(item.key)}{#if item.id === 'changes'}<span
+                  class="diff-count"
+                >
+                  +124 −38
+                </span>{/if}
+            </button>{/each}
         </nav>
         <div class="session-workspace">
           <section class="session-content">
@@ -613,9 +648,9 @@
                   <strong>{t('offline')}</strong>
                   <p>{l.noExecution}</p>
                 </div>
-                <button onclick={() => dispatch({ type: 'scenario', id: 'recovery' })}
-                  >{l.reconnect}</button
-                >
+                <button onclick={() => dispatch({ type: 'scenario', id: 'recovery' })}>
+                  {l.reconnect}
+                </button>
               </div>{/if}
             {#if ui.pending}<div class="state-banner attention">
                 <Clock size={19} />
@@ -623,9 +658,9 @@
                   <strong>{l.pending}</strong>
                   <p>{ui.pending.text}</p>
                 </div>
-                <button disabled={!online} onclick={() => dispatch({ type: 'safe-step' })}
-                  >{l.safeStep}</button
-                >
+                <button disabled={!online} onclick={() => dispatch({ type: 'safe-step' })}>
+                  {l.safeStep}
+                </button>
               </div>{/if}
             {#if tab === 'conversation'}
               <div class="conversation-heading">
@@ -647,10 +682,11 @@
                         onclick={() => {
                           modal = 'output';
                         }}
-                        ><Check size={15} class="success" /><span class="grow"
-                          >{tool.name}<small>{tool.detail}</small></span
-                        ><ChevronRight size={14} /></button
-                      >{/each}
+                      >
+                        <Check size={15} class="success" /><span class="grow">
+                          {tool.name}<small>{tool.detail}</small>
+                        </span><ChevronRight size={14} />
+                      </button>{/each}
                   </div>
                   <p class="agent-response">{demo.response}</p>
                 </div>
@@ -659,23 +695,25 @@
               <h2>{t('activity')}</h2>
               <div class="activity-list">
                 {#each ui.events as entry, index (index)}<div>
-                    <span class="event-index">{index + 1}</span><span>{entry}</span><small
-                      >mock</small
-                    >
+                    <span class="event-index">{index + 1}</span><span>{entry}</span><small>
+                      mock
+                    </small>
                   </div>{/each}
               </div>
               <button
                 onclick={() => {
                   modal = 'output';
-                }}>{l.fullOutput}</button
+                }}
               >
+                {l.fullOutput}
+              </button>
             {:else if tab === 'plan'}
               <h2>{t('plan')}</h2>
               <ol class="plan-list">
                 {#each demo.plan as step, index (step)}<li>
-                    <Check size={18} class="success" /><span>{step}</span><small
-                      >{index === 4 && scenario.blocking ? 'blocked' : 'done'}</small
-                    >
+                    <Check size={18} class="success" /><span>{step}</span><small>
+                      {index === 4 && scenario.blocking ? 'blocked' : 'done'}
+                    </small>
                   </li>{/each}
               </ol>
               <div class="inline-note">
@@ -692,8 +730,10 @@
                   disabled={!online}
                   onclick={() => {
                     modal = 'checkpoint';
-                  }}>{l.checkpoint}</button
+                  }}
                 >
+                  {l.checkpoint}
+                </button>
               </div>
               <div class="file-list">
                 {#each demo.files as file, index (file.path)}<button
@@ -701,11 +741,15 @@
                     onclick={() => {
                       fileIndex = index;
                     }}
-                    ><FileDiff size={15} /><code class="grow">{file.path}</code
-                    >{#if file.previous}<small>{l.originalChanges}</small>{:else}<span
-                        class="success">+{file.plus}</span
-                      ><span class="danger">−{file.minus}</span>{/if}</button
-                  >{/each}
+                  >
+                    <FileDiff size={15} /><code class="grow">
+                      {file.path}
+                    </code>{#if file.previous}<small>{l.originalChanges}</small>{:else}<span
+                        class="success"
+                      >
+                        +{file.plus}
+                      </span><span class="danger">−{file.minus}</span>{/if}
+                  </button>{/each}
               </div>
               <div class="diff-toolbar">
                 <code>{demo.files[fileIndex].path}</code><span class="grow"></span><button
@@ -713,14 +757,18 @@
                   disabled={fileIndex === 0}
                   onclick={() => {
                     fileIndex--;
-                  }}>{l.previous}</button
-                ><span>{fileIndex + 1} / 4</span><button
+                  }}
+                >
+                  {l.previous}
+                </button><span>{fileIndex + 1} / 4</span><button
                   class="plain-button"
                   disabled={fileIndex === 3}
                   onclick={() => {
                     fileIndex++;
-                  }}>{l.next}</button
+                  }}
                 >
+                  {l.next}
+                </button>
               </div>
               <pre class="diff-code">{#if demo.files[fileIndex].previous}<span
                     >{l.originalChanges}</span
@@ -742,10 +790,11 @@
                   onclick={() => {
                     modal = 'output';
                   }}
-                  ><Check size={16} class="success" /><code class="grow">{command}</code><span
-                    >0 · 4,8 s</span
-                  ><ChevronRight size={15} /></button
-                >{/each}
+                >
+                  <Check size={16} class="success" /><code class="grow">{command}</code><span>
+                    0 · 4,8 s
+                  </span><ChevronRight size={15} />
+                </button>{/each}
               <div class="state-banner warning">
                 <Shield size={19} />
                 <div>
@@ -765,9 +814,9 @@
                   </div>
                   <small>mock</small>
                 </div>
-                {#if ui.scenario === 'approval'}<code class="approval-command"
-                    >{demo.approval.command}</code
-                  >
+                {#if ui.scenario === 'approval'}<code class="approval-command">
+                    {demo.approval.command}
+                  </code>
                   <dl class="approval-facts">
                     <div>
                       <dt>{l.workspace}</dt>
@@ -793,83 +842,102 @@
                   <div class="actions">
                     <button
                       class="primary"
-                      onclick={() => dispatch({ type: 'approve', allow: true })}>{l.once}</button
-                    ><button onclick={() => dispatch({ type: 'approve', allow: true })}
-                      >{l.task}</button
-                    ><button
-                      class="plain-button danger"
-                      onclick={() => dispatch({ type: 'approve', allow: false })}>{l.deny}</button
+                      onclick={() => dispatch({ type: 'approve', allow: true })}
                     >
+                      {l.once}
+                    </button><button onclick={() => dispatch({ type: 'approve', allow: true })}>
+                      {l.task}
+                    </button><button
+                      class="plain-button danger"
+                      onclick={() => dispatch({ type: 'approve', allow: false })}
+                    >
+                      {l.deny}
+                    </button>
                   </div>
                 {:else if ui.scenario === 'quota'}<p>{l.noFallback}</p>
-                  <label class="setting-row"
-                    ><input
+                  <label class="setting-row">
+                    <input
                       type="checkbox"
                       checked={quotaAuto || ui.executing.profile === 'yolo'}
                       disabled={ui.executing.profile === 'yolo'}
                       onchange={() => {
                         quotaAuto = !quotaAuto;
                       }}
-                    /><span>{l.quotaChoice}</span></label
-                  >{#if quotaAuto || ui.executing.profile === 'yolo'}<small>{l.quotaWaiting}</small
-                    >{/if}
+                    /><span>{l.quotaChoice}</span>
+                  </label>{#if quotaAuto || ui.executing.profile === 'yolo'}<small>
+                      {l.quotaWaiting}
+                    </small>{/if}
                 {:else if ui.scenario === 'sandbox'}<p>{l.sudoRule}</p>
-                  <button class="primary" onclick={() => dispatch({ type: 'approve', allow: true })}
-                    >{l.allowNoSandbox}</button
-                  ><button onclick={() => dispatch({ type: 'approve', allow: false })}
-                    >{l.deny}</button
+                  <button
+                    class="primary"
+                    onclick={() => dispatch({ type: 'approve', allow: true })}
                   >
+                    {l.allowNoSandbox}
+                  </button><button onclick={() => dispatch({ type: 'approve', allow: false })}>
+                    {l.deny}
+                  </button>
                 {:else if ui.scenario === 'trust'}<pre>+ MCP: postgres · project\n+ Hook: validation.finish\n  sudo: blocked</pre>
-                  <button class="primary" onclick={() => dispatch({ type: 'approve', allow: true })}
-                    >{l.trustWorkspace}</button
+                  <button
+                    class="primary"
+                    onclick={() => dispatch({ type: 'approve', allow: true })}
                   >
+                    {l.trustWorkspace}
+                  </button>
                 {:else if ui.scenario === 'shared'}<p>{l.scopePath}</p>
                   <strong>Corrigir login · Auto · 12 min · mock</strong>
                   <div class="actions">
-                    <button onclick={() => dispatch({ type: 'approve', allow: true })}
-                      >{l.useWorktree}</button
-                    ><button onclick={() => dispatch({ type: 'approve', allow: true })}
-                      >{l.shareDirectory}</button
-                    >
+                    <button onclick={() => dispatch({ type: 'approve', allow: true })}>
+                      {l.useWorktree}
+                    </button><button onclick={() => dispatch({ type: 'approve', allow: true })}>
+                      {l.shareDirectory}
+                    </button>
                   </div>
                 {:else if ui.scenario === 'secret'}<p>{l.secretRule}</p>
                   <code>.env.example</code>
                   <div class="actions">
-                    <button onclick={() => dispatch({ type: 'approve', allow: true })}
-                      >{l.localUse}</button
-                    ><button onclick={() => dispatch({ type: 'approve', allow: false })}
-                      >{l.deny}</button
-                    >
+                    <button onclick={() => dispatch({ type: 'approve', allow: true })}>
+                      {l.localUse}
+                    </button><button onclick={() => dispatch({ type: 'approve', allow: false })}>
+                      {l.deny}
+                    </button>
                   </div>
                 {:else if ui.scenario === 'model' || ui.scenario === 'variant'}<p>
                     {l.selectRequired}
                   </p>
                   <button onclick={() => openView('providers')}>{t('providers')}</button>
-                {:else if ui.scenario === 'auth'}<button onclick={() => openView('providers')}
-                    >{l.connect}</button
-                  >
+                {:else if ui.scenario === 'auth'}<button onclick={() => openView('providers')}>
+                    {l.connect}
+                  </button>
                 {:else if ui.scenario === 'conflict'}<button
                     onclick={() => {
                       tab = 'changes';
-                    }}>{l.reviewChanges}</button
+                    }}
                   >
+                    {l.reviewChanges}
+                  </button>
                 {:else if ui.scenario === 'incomplete'}<button
                     onclick={() => {
                       tab = 'validation';
-                    }}>{t('validation')}</button
-                  ><button onclick={() => dispatch({ type: 'scenario', id: 'running' })}
-                    >{l.confirm}</button
+                    }}
                   >
+                    {t('validation')}
+                  </button><button onclick={() => dispatch({ type: 'scenario', id: 'running' })}>
+                    {l.confirm}
+                  </button>
                 {:else if ui.scenario === 'loop'}<p>3 + 3 · Yolo stops · mock</p>
                   <button
                     onclick={() => {
                       tab = 'activity';
-                    }}>{t('activity')}</button
+                    }}
                   >
+                    {t('activity')}
+                  </button>
                 {:else if ui.scenario === 'recovery'}<button
                     class="primary"
-                    onclick={() => dispatch({ type: 'resume' })}>{t('resume')}</button
+                    onclick={() => dispatch({ type: 'resume' })}
                   >
+                    {t('resume')}
+                  </button>
                 {:else}<p>{l.noProvider}</p>{/if}
               </section>
             {:else if ['mcp', 'resources', 'compaction'].includes(ui.scenario)}<div
@@ -880,20 +948,25 @@
                 <button
                   class="plain-button"
                   onclick={() => openView(ui.scenario === 'mcp' ? 'mcp' : 'resources')}
-                  >{l.manage}</button
                 >
+                  {l.manage}
+                </button>
               </div>{/if}
             <div class="simulation-controls">
               <span>Mock</span><button
                 class="plain-button"
                 disabled={!online || scenario.blocking}
-                onclick={() => dispatch({ type: 'finish' })}>{t('simulateFinish')}</button
-              ><button
+                onclick={() => dispatch({ type: 'finish' })}
+              >
+                {t('simulateFinish')}
+              </button><button
                 class="plain-button"
                 onclick={() => {
                   eventOpen = !eventOpen;
-                }}>{t('activity')}</button
+                }}
               >
+                {t('activity')}
+              </button>
             </div>
             {#if eventOpen}<pre>{ui.events.join('\n')}</pre>{/if}
           </section>
@@ -913,10 +986,11 @@
                   tab = 'changes';
                   fileIndex = demo.files.indexOf(file);
                 }}
-                ><code>{file.path.split('/').at(-1)}</code><span
-                  >{file.previous ? 'prévio' : `+${file.plus}`}</span
-                ></button
-              >{/each}
+              >
+                <code>{file.path.split('/').at(-1)}</code><span>
+                  {file.previous ? 'prévio' : `+${file.plus}`}
+                </span>
+              </button>{/each}
             <div class="rail-note">
               <Shield size={17} />
               <p>{l.originalChanges}</p>
@@ -926,11 +1000,12 @@
 
         <section class="composer-area">
           {#if ui.queue.length}<details class="queue">
-              <summary
-                ><span class="queue-count">{ui.queue.length}</span>{t('queue')}<span class="grow"
-                ></span><span class="desktop-only">{ui.queue[0].text.slice(0, 48)}</span
-                ><ChevronDown size={15} /></summary
-              >
+              <summary>
+                <span class="queue-count">{ui.queue.length}</span>{t('queue')}<span class="grow"
+                ></span><span class="desktop-only">
+                  {ui.queue[0].text.slice(0, 48)}
+                </span><ChevronDown size={15} />
+              </summary>
               <div class="queue-items">
                 {#each ui.queue as message, index (message.id)}<div class="queue-item">
                     <span>{index + 1}</span>
@@ -940,9 +1015,10 @@
                         class="selection-theme queue-selection"
                         data-profile={message.profile}
                         data-effort={message.variant}
-                        >{profileName(ui, message.profile)} · {modelName(message.model)} · {message.variant}
-                        · {message.origin}</small
                       >
+                        {profileName(ui, message.profile)} · {modelName(message.model)} · {message.variant}
+                        · {message.origin}
+                      </small>
                     </div>
                     <div class="queue-actions">
                       <button
@@ -950,22 +1026,25 @@
                         aria-label={`${l.up} ${index + 1}`}
                         disabled={!online || index === 0}
                         onclick={() => dispatch({ type: 'move', id: message.id, direction: -1 })}
-                        ><ArrowUp size={14} /></button
-                      ><button
+                      >
+                        <ArrowUp size={14} />
+                      </button><button
                         class="icon-button"
                         aria-label={`${l.down} ${index + 1}`}
                         disabled={!online || index === ui.queue.length - 1}
                         onclick={() => dispatch({ type: 'move', id: message.id, direction: 1 })}
-                        ><ArrowDown size={14} /></button
-                      ><button disabled={!online} onclick={() => openEdit(message.id)}
-                        >{l.edit}</button
-                      ><button
+                      >
+                        <ArrowDown size={14} />
+                      </button><button disabled={!online} onclick={() => openEdit(message.id)}>
+                        {l.edit}
+                      </button><button
                         class="icon-button"
                         aria-label={`${l.remove} ${index + 1}`}
                         disabled={!online}
                         onclick={() => dispatch({ type: 'remove', id: message.id })}
-                        ><Trash2 size={14} /></button
                       >
+                        <Trash2 size={14} />
+                      </button>
                     </div>
                   </div>{/each}
               </div>
@@ -1021,27 +1100,29 @@
                   }))}
                   onchange={(value) => changeSelection('variant', value)}
                 />
-                <button class="icon-button" aria-label={l.customProfiles} onclick={openProfiles}
-                  ><Settings size={15} /></button
-                >
+                <button class="icon-button" aria-label={l.customProfiles} onclick={openProfiles}>
+                  <Settings size={15} />
+                </button>
               </div>
               <div class="composer-send">
-                <button disabled={!online || !draft.trim() || !valid} onclick={() => submit(true)}
-                  >{t('intervene')}</button
-                ><button
+                <button disabled={!online || !draft.trim() || !valid} onclick={() => submit(true)}>
+                  {t('intervene')}
+                </button><button
                   class="primary send-button"
                   disabled={!online || !draft.trim() || !valid}
                   onclick={() => submit()}
-                  aria-label={t('send')}><ArrowUp size={18} /><span>{t('send')}</span></button
+                  aria-label={t('send')}
                 >
+                  <ArrowUp size={18} /><span>{t('send')}</span>
+                </button>
               </div>
             </div>
           </div>
           <div class="composer-footnote">
-            <span
-              >{t('next')}: {profileName(ui, ui.selected.profile)} · {modelName(ui.selected.model)} ·
-              {ui.selected.variant}</span
-            ><span>{valid ? 'Ctrl/⌘ Enter · Alt P' : l.selectRequired}</span>
+            <span>
+              {t('next')}: {profileName(ui, ui.selected.profile)} · {modelName(ui.selected.model)} ·
+              {ui.selected.variant}
+            </span><span>{valid ? 'Ctrl/⌘ Enter · Alt P' : l.selectRequired}</span>
           </div>
         </section>
       {:else}
@@ -1075,13 +1156,13 @@
                 onchange={(value) => (locale = value as 'pt-BR' | 'en')}
               />
             </div>
-            {#if locale === 'en'}<p>{l.englishPartial}</p>{/if}<label class="setting-row"
-              ><span>{l.globalProvider}</span><input
+            {#if locale === 'en'}<p>{l.englishPartial}</p>{/if}<label class="setting-row">
+              <span>{l.globalProvider}</span><input
                 type="checkbox"
                 disabled={!online}
                 bind:checked={providerWarningsOff}
-              /></label
-            >
+              />
+            </label>
             <div class="setting-row">
               <span>{l.scope}</span><Picker
                 label={l.scope}
@@ -1097,32 +1178,38 @@
             <div class="actions">
               <button
                 disabled={!online}
-                onclick={() => dispatch({ type: 'notice', text: l.savedMock })}>{t('save')}</button
-              ><button onclick={openProfiles}>{l.customProfiles}</button>
+                onclick={() => dispatch({ type: 'notice', text: l.savedMock })}
+              >
+                {t('save')}
+              </button><button onclick={openProfiles}>{l.customProfiles}</button>
             </div>
             <section class="detail-block">
               <h3>{l.permission}</h3>
               <p>{l.secretRule}</p>
               <p>{l.sudoRule}</p>
-              <label class="setting-row"
-                ><input
+              <label class="setting-row">
+                <input
                   type="checkbox"
                   disabled={!online}
                   bind:checked={permanentPermission}
-                /><span>delete · /tmp/carapana-demo/**</span></label
-              ><button
+                /><span>delete · /tmp/carapana-demo/**</span>
+              </label><button
                 disabled={!online || !permanentPermission}
                 onclick={() => {
                   permanentPermission = false;
                   dispatch({ type: 'notice', text: l.savedMock });
-                }}>{l.revoke}</button
-              ><button
+                }}
+              >
+                {l.revoke}
+              </button><button
                 disabled={!online}
                 onclick={() => {
                   permanentPermission = true;
                   dispatch({ type: 'notice', text: l.savedMock });
-                }}>{l.always}</button
+                }}
               >
+                {l.always}
+              </button>
             </section>{:else}<Management
               {view}
               {configuration}
@@ -1166,10 +1253,11 @@
             onclick={() => {
               activatePalette(index);
             }}
-            ><item.icon size={17} /><span class="grow"
-              ><strong>{item.label}</strong><small>{item.detail}</small></span
-            ><ChevronRight size={15} /></button
-          >{/each}
+          >
+            <item.icon size={17} /><span class="grow">
+              <strong>{item.label}</strong><small>{item.detail}</small>
+            </span><ChevronRight size={15} />
+          </button>{/each}
         {#if !paletteResults.length}<p class="palette-empty">
             Nenhum resultado para “{search}”. Tente o nome da sessão ou da ação.
           </p>{/if}
@@ -1183,9 +1271,9 @@
     {:else if modal === 'provider'}<p>{l.providerBody}</p>
       <code>{provider(ui.executing.model)} → {provider(ui.selected.model)}</code><label
         class="setting-row"
-        ><input type="checkbox" bind:checked={providerRemember} /><span>{l.rememberProvider}</span
-        ></label
       >
+        <input type="checkbox" bind:checked={providerRemember} /><span>{l.rememberProvider}</span>
+      </label>
       <p class="muted">{l.noProvider}</p>
       <div class="actions">
         <button
@@ -1196,12 +1284,16 @@
               rememberedProviders = [...rememberedProviders, provider(ui.selected.model)];
             modal = '';
             submit(sendIntervention, true);
-          }}>{l.confirm}</button
-        ><button
+          }}
+        >
+          {l.confirm}
+        </button><button
           onclick={() => {
             modal = '';
-          }}>{t('cancel')}</button
+          }}
         >
+          {t('cancel')}
+        </button>
       </div>
     {:else if modal === 'queue'}<textarea aria-label={t('next')} bind:value={editText} rows="4"
       ></textarea>
@@ -1241,8 +1333,10 @@
             if (!exists) draft = editText;
           }
           modal = '';
-        }}>{t('save')}</button
+        }}
       >
+        {t('save')}
+      </button>
     {:else if modal === 'profiles'}<div>
         {#each draftProfiles as p, index (p.profile)}<div class="profile-editor">
             <label>{l.profileName}<input bind:value={p.name} /></label>
@@ -1270,15 +1364,19 @@
                 const reordered = [...draftProfiles];
                 [reordered[index - 1], reordered[index]] = [reordered[index], reordered[index - 1]];
                 draftProfiles = reordered;
-              }}><ArrowUp size={15} /></button
-            ><button
+              }}
+            >
+              <ArrowUp size={15} />
+            </button><button
               class="icon-button"
               aria-label={`${l.remove} ${p.name}`}
               disabled={draftProfiles.length === 1}
               onclick={() => {
                 draftProfiles = draftProfiles.filter((item) => item.profile !== p.profile);
-              }}><X size={15} /></button
+              }}
             >
+              <X size={15} />
+            </button>
           </div>{/each}
       </div>
       <div class="actions">
@@ -1294,8 +1392,10 @@
                 mode: 'execute',
               },
             ];
-          }}><Plus size={15} />{l.add}</button
-        ><button
+          }}
+        >
+          <Plus size={15} />{l.add}
+        </button><button
           class="primary"
           onclick={() => {
             dispatch({ type: 'profiles', profiles: draftProfiles });
@@ -1303,10 +1403,12 @@
               selectProfile(ui.profiles[0].profile);
             modal = '';
             dispatch({ type: 'notice', text: l.savedMock });
-          }}>{t('save')}</button
-        ><button onclick={() => dispatch({ type: 'notice', text: l.defaultsMock })}
-          >{l.saveDefault}</button
+          }}
         >
+          {t('save')}
+        </button><button onclick={() => dispatch({ type: 'notice', text: l.defaultsMock })}>
+          {l.saveDefault}
+        </button>
       </div>
     {:else if modal === 'output'}<pre>{demo.output}</pre>
     {:else if modal === 'checkpoint'}<p>{l.originalChanges}</p>
@@ -1321,8 +1423,10 @@
         onclick={() => {
           modal = '';
           dispatch({ type: 'notice', text: l.restored });
-        }}>{l.confirm}</button
+        }}
       >
+        {l.confirm}
+      </button>
     {:else if modal === 'pair'}<div class="pair-code">
         <Smartphone size={42} /><code>{l.deviceCode}</code>
       </div>
@@ -1335,8 +1439,10 @@
         onclick={() => {
           modal = '';
           dispatch({ type: 'notice', text: l.deviceAdded });
-        }}>{l.connect}</button
+        }}
       >
+        {l.connect}
+      </button>
     {:else if modal === 'active'}<p>{l.activeBody}</p>
       <div class="actions">
         <button
@@ -1344,18 +1450,24 @@
           onclick={() => {
             chooseSession('sample-api');
             modal = '';
-          }}>{l.attach}</button
-        ><button
+          }}
+        >
+          {l.attach}
+        </button><button
           onclick={() => {
             chooseSession('carapana');
             modal = '';
-          }}>{l.startSeparate}</button
-        ><button
+          }}
+        >
+          {l.startSeparate}
+        </button><button
           onclick={() => {
             openView('sessions');
             modal = '';
-          }}>{t('sessions')}</button
+          }}
         >
+          {t('sessions')}
+        </button>
       </div>
     {:else if modal === 'keyboard'}<p>{l.keyboardBody}</p>
     {:else}<p>
@@ -1373,7 +1485,9 @@
         onclick={() => {
           modal = '';
           dispatch({ type: 'notice', text: l.savedMock });
-        }}>{l.confirm}</button
-      >{/if}
+        }}
+      >
+        {l.confirm}
+      </button>{/if}
   </Modal>
 </div>

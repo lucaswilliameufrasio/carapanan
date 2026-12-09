@@ -925,10 +925,13 @@ mod tests {
         assert!(!format!("{error:?}").contains(marker));
         assert!(!error.to_string().contains(marker));
         assert!(error.source().is_none());
-        let nested = super::execution_approval::SandboxExecutionError::Process(error);
-        assert!(!format!("{nested:?}").contains(marker));
-        assert!(!nested.to_string().contains(marker));
-        assert!(nested.source().is_none());
+        #[cfg(target_os = "linux")]
+        {
+            let nested = super::execution_approval::SandboxExecutionError::Process(error);
+            assert!(!format!("{nested:?}").contains(marker));
+            assert!(!nested.to_string().contains(marker));
+            assert!(nested.source().is_none());
+        }
     }
 
     #[test]

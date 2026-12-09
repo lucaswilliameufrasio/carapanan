@@ -51,9 +51,9 @@
       <h2>MCP</h2>
       <p>{l.newTools}</p>
     </div>
-    <button disabled={offline} onclick={() => onmodal('import')}
-      ><Plus size={16} />{l.import}</button
-    >
+    <button disabled={offline} onclick={() => onmodal('import')}>
+      <Plus size={16} />{l.import}
+    </button>
   </div>
   <div class="list-table">
     {#each demo.mcp as server (server.name)}
@@ -62,36 +62,38 @@
       <div class="management-row">
         <Server size={19} />
         <div class="grow">
-          <strong>{server.name}</strong><small
-            >{server.scope === 'pinned' ? l.pinned : l.onDemand}</small
-          >
+          <strong>{server.name}</strong><small>
+            {server.scope === 'pinned' ? l.pinned : l.onDemand}
+          </small>
         </div>
-        <span class:warning={status === 'degraded'} class:success={status === 'healthy'}
-          >{status === 'healthy'
-            ? l.healthy
-            : status === 'disabled'
-              ? l.disabled
-              : l.degraded}</span
-        ><button
+        <span class:warning={status === 'degraded'} class:success={status === 'healthy'}>
+          {status === 'healthy' ? l.healthy : status === 'disabled' ? l.disabled : l.degraded}
+        </span><button
           class="icon-button"
           aria-label={`${l.restart} ${server.name}`}
           disabled={offline}
           onclick={() => {
             mcpStates[server.name] = 'healthy';
             update(l.savedMock);
-          }}><RotateCw size={16} /></button
-        ><button
+          }}
+        >
+          <RotateCw size={16} />
+        </button><button
           disabled={offline}
           onclick={() => {
             mcpStates[server.name] = status === 'disabled' ? 'healthy' : 'disabled';
             update(l.savedMock);
-          }}>{status === 'disabled' ? l.enable : l.disable}</button
-        ><button
+          }}
+        >
+          {status === 'disabled' ? l.enable : l.disable}
+        </button><button
           disabled={offline}
           onclick={() => {
             permissions = !permissions;
-          }}>{l.inspect}</button
+          }}
         >
+          {l.inspect}
+        </button>
       </div>
     {/each}
   </div>
@@ -115,12 +117,12 @@
     <button disabled={offline} onclick={() => onmodal('skill')}><Plus size={16} />{l.add}</button>
   </div>
   <div class="list-table">
-    {#each demo.skills as skill (skill)}<label class="management-row"
-        ><Shield size={18} /><span class="grow"
-          ><strong>{skill}</strong><small
-            >{skill === 'security' ? 'builtin · mandatory' : 'builtin · optional'}</small
-          ></span
-        ><input
+    {#each demo.skills as skill (skill)}<label class="management-row">
+        <Shield size={18} /><span class="grow">
+          <strong>{skill}</strong><small>
+            {skill === 'security' ? 'builtin · mandatory' : 'builtin · optional'}
+          </small>
+        </span><input
           type="checkbox"
           aria-label={`${l.enable} ${skill}`}
           checked={skill === 'security' || skills.includes(skill)}
@@ -131,8 +133,8 @@
               : [...skills, skill];
             update(l.savedMock);
           }}
-        /></label
-      >{/each}
+        />
+      </label>{/each}
   </div>
 {:else if view === 'providers'}
   <Providers
@@ -162,11 +164,13 @@
       onclick={() => {
         paired = !paired;
         update(paired ? l.deviceAdded : l.savedMock);
-      }}>{paired ? l.revoke : l.connect}</button
+      }}
     >
+      {paired ? l.revoke : l.connect}
+    </button>
   </div>
-  <label class="setting-row"
-    ><span>{l.adminDisabled}</span><input
+  <label class="setting-row">
+    <span>{l.adminDisabled}</span><input
       type="checkbox"
       checked={deviceAdmin}
       disabled={offline}
@@ -174,15 +178,15 @@
         deviceAdmin = !deviceAdmin;
         update(l.savedMock);
       }}
-    /></label
-  >
+    />
+  </label>
   <section class="detail-block">
     <h3>Remote attach · mock</h3>
     <code>https://host.example.invalid</code>
     <p>Tailscale / NetBird · TLS · app authentication</p>
-    <button disabled={offline} onclick={() => onmodal('pair')}
-      ><ExternalLink size={16} />{l.connect}</button
-    >
+    <button disabled={offline} onclick={() => onmodal('pair')}>
+      <ExternalLink size={16} />{l.connect}
+    </button>
   </section>
 {:else if view === 'resources'}
   <Resources
@@ -202,8 +206,8 @@
   </section>
   <section class="detail-block">
     <h3>{l.processes}</h3>
-    <label class="setting-row"
-      ><code>pnpm dev · mock</code><span>{l.keepRunning}</span><input
+    <label class="setting-row">
+      <code>pnpm dev · mock</code><span>{l.keepRunning}</span><input
         type="checkbox"
         checked={keep}
         disabled={offline}
@@ -211,8 +215,8 @@
           keep = !keep;
           update(l.savedMock);
         }}
-      /></label
-    >
+      />
+    </label>
     <p>{l.noExecution}</p>
   </section>
 {:else if view === 'doctor'}
@@ -224,16 +228,18 @@
   </div>
   <div class="list-table">
     {#each demo.doctor as item (item)}<div class="management-row">
-        <Check size={17} class="success" /><strong class="grow">{item}</strong><small
-          >mock · OK</small
-        >
+        <Check size={17} class="success" /><strong class="grow">{item}</strong><small>
+          mock · OK
+        </small>
       </div>{/each}
   </div>
   <div class="actions">
     <button disabled={offline} onclick={() => onmodal('report')}>{l.report}</button><button
       disabled={offline}
-      onclick={() => update(l.savedMock)}>{l.fix}</button
+      onclick={() => update(l.savedMock)}
     >
+      {l.fix}
+    </button>
   </div>
 {:else if view === 'config'}
   <div class="section-heading">
@@ -256,13 +262,13 @@
   <section class="detail-block">
     <h3><code>{configKey}</code></h3>
     <div class="metric-row">
-      <span>{l.effective}</span><code
-        >{configKey === 'model.primary'
+      <span>{l.effective}</span><code>
+        {configKey === 'model.primary'
           ? 'gpt-mock'
           : configKey === 'agent.mode'
             ? 'ask'
-            : configuration.resources.agents}</code
-      >
+            : configuration.resources.agents}
+      </code>
     </div>
     <div class="metric-row"><span>{l.source}</span><code>user · mock</code></div>
     <pre>defaults → system → user → project → env → CLI → session</pre>

@@ -16,8 +16,9 @@ não se conecta ao daemon. Não há provider real nem execução de tarefas/tool
 
 ## Experimentar
 
-Para desenvolver este protótipo: Node compatível com Vite 8, pnpm **12.9.1** e
-Rust **1.99.1** (JS em `mise.toml`, Rust em `rust-toolchain.toml`). Isso não define dependências do usuário
+Para desenvolver este protótipo: Node **26.14.0**, pnpm **12.26.0** e
+Rust **1.100.1**, os três em `mise.toml`. O helper Cargo lê o mesmo Rust em
+`rust-toolchain.toml` e não muda o default do `rustup`. Isso não define dependências do usuário
 final: o produto distribuído deverá funcionar sem instalar Node/Rust.
 
 ```sh

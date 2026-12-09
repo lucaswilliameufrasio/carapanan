@@ -1466,6 +1466,45 @@ mod tests {
         assert!(empty_ran);
     }
 
+    /// Gate 2 acceptance, red on purpose. An accepted IPC connection mints an
+    /// operator desk, but a connection is not a click: a mutation must not run
+    /// until the local operator approves it. Today `apply_with_local_control`
+    /// approves with that same desk, so this test fails.
+    ///
+    /// Run it with:
+    /// `cargo test -p carapana-daemon gate_2_mutation_without_operator_click -- --ignored`
+    ///
+    /// Remove the `#[ignore]` only when the real operator step lands; the test
+    /// is the gate, not a regression to delete.
+    #[test]
+    #[ignore = "gate 2 red: connection desk auto-approves today"]
+    fn gate_2_mutation_without_operator_click_must_not_run() {
+        let removal = DaemonRequest::RemoveQueuedMessage {
+            session_id: "session-1".into(),
+            message_id: "message-1".into(),
+            expected_sequence: 1,
+        };
+        let desk = carapana_core::command_approval::LocalOperatorDesk::mint();
+        let mut ran = false;
+        let response =
+            super::apply_with_local_control(&desk, super::owned_local_control(&removal), || {
+                ran = true;
+                Envelope::new(DaemonResponse::Error {
+                    code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+                })
+            });
+        assert!(
+            !ran,
+            "a mutation ran from a connection desk with no operator approval"
+        );
+        assert!(matches!(
+            response.payload,
+            DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+    }
+
     #[test]
     fn event_pages_reject_invalid_sequences_and_cursors() {
         assert!(super::validate_event_page(3, [4, 5], 5, true).is_ok());
@@ -2003,20 +2042,41 @@ mod tests {
         let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
         let (server, mut peer) = UnixStream::pair().unwrap();
         server.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
         let mut connection = super::ClientConnection::new(server);
         let mut frame = (super::MAX_FRAME_BYTES as u32).to_be_bytes().to_vec();
         frame.extend(vec![b'x'; super::MAX_FRAME_BYTES]);
-        peer.write_all(&frame).unwrap();
-        assert!(connection.poll(&mut runtime));
-        assert!(!connection.incoming.is_empty());
-        assert!(connection.incoming.len() <= 8192 * super::MAX_READS_PER_TICK);
+        let mut sent = 0;
+        let mut saw_bounded_read = false;
         let mut closed = false;
-        for _ in 0..16 {
+        for _ in 0..64 {
+            if sent < frame.len() {
+                match peer.write(&frame[sent..]) {
+                    Ok(0) => {
+                        break;
+                    }
+                    Ok(written) => {
+                        sent += written;
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            || error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        panic!("peer write failed: {error}");
+                    }
+                }
+            }
             if !connection.poll(&mut runtime) {
                 closed = true;
                 break;
             }
+            if !connection.incoming.is_empty() {
+                assert!(connection.incoming.len() <= 8192 * super::MAX_READS_PER_TICK);
+                saw_bounded_read = true;
+            }
         }
+        assert_eq!(sent, frame.len());
+        assert!(saw_bounded_read);
         assert!(closed);
     }
 

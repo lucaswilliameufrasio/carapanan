@@ -602,7 +602,11 @@ fn account_listing_redacts_other_accounts_tokens_in_text_and_json() {
     for record in records {
         let client_id = record["client_id"].as_str().unwrap();
         let digest = Sha256::digest(client_id.as_bytes());
-        let path = data_directory.join(format!("chatgpt-{digest:x}.json"));
+        let mut hex = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            hex.push_str(&format!("{byte:02x}"));
+        }
+        let path = data_directory.join(format!("chatgpt-{hex}.json"));
         let content = serde_json::to_vec(&record).unwrap();
         fs::write(&path, &content).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();

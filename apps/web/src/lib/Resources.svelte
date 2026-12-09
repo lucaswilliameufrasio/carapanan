@@ -61,66 +61,68 @@
           disabled={offline}
           aria-pressed={draft.policy === 'adaptive'}
           onclick={() => (draft.policy = 'adaptive')}
-          >Adaptativo<small>Ajusta dentro dos seus tetos</small></button
         >
+          Adaptativo<small>Ajusta dentro dos seus tetos</small>
+        </button>
         <button
           type="button"
           disabled={offline}
           aria-pressed={draft.policy === 'manual'}
           onclick={() => (draft.policy = 'manual')}
-          >Manual<small>Usa os limites informados</small></button
         >
+          Manual<small>Usa os limites informados</small>
+        </button>
       </div>
       <h3><MemoryStick size={18} />Orçamento de memória</h3>
       <div class="field-grid">
-        <label
-          >Limite suave (GiB)<input
+        <label>
+          Limite suave (GiB)<input
             type="number"
             min="0.25"
             step="0.25"
             disabled={offline}
             bind:value={draft.soft}
-          /><small>Ao atingir: reduzir novas tarefas.</small></label
-        >
-        <label
-          >Teto de memória (GiB)<input
+          /><small>Ao atingir: reduzir novas tarefas.</small>
+        </label>
+        <label>
+          Teto de memória (GiB)<input
             type="number"
             min="0.25"
             step="0.25"
             disabled={offline}
             bind:value={draft.hard}
-          /><small>Não aumentar automaticamente.</small></label
-        >
+          /><small>Não aumentar automaticamente.</small>
+        </label>
       </div>
       <h3><Cpu size={18} />Paralelismo máximo</h3>
       <div class="field-grid">
-        <label
-          >Agentes simultâneos<input
+        <label>
+          Agentes simultâneos<input
             type="number"
             min="1"
             step="1"
             disabled={offline}
             bind:value={draft.agents}
-          /></label
-        >
-        <label
-          >Sessões ativas<input
+          />
+        </label>
+        <label>
+          Sessões ativas<input
             type="number"
             min="1"
             step="1"
             disabled={offline}
             bind:value={draft.sessions}
-          /></label
-        >
-        <label
-          >Processos por sessão<input
+          />
+        </label>
+        <label>
+          Processos por sessão<input
             type="number"
             min="1"
             step="1"
             disabled={offline}
             bind:value={draft.processes}
-          /></label
-        >
+          />
+        </label>
       </div>
       <p class="muted">
         Sem capacidade para subagent: continuar sozinho ou aguardar. Pausar só quando não houver
@@ -138,18 +140,15 @@
           onchange={(value) => (machine = value as Machine)}
         />
       </div>
-      <label class="setting-row"
-        ><span>Simular pressão de memória</span><input
-          type="checkbox"
-          bind:checked={pressure}
-        /></label
-      >
+      <label class="setting-row">
+        <span>Simular pressão de memória</span><input type="checkbox" bind:checked={pressure} />
+      </label>
       {#if preview}<div class="preview-metrics" aria-live="polite">
           <div><strong>{preview.agents}</strong><span>agentes · teto {draft.agents}</span></div>
           <div>
-            <strong>{Number(preview.hard.toFixed(2))} GiB</strong><span
-              >memória · teto {draft.hard} GiB</span
-            >
+            <strong>{Number(preview.hard.toFixed(2))} GiB</strong><span>
+              memória · teto {draft.hard} GiB
+            </span>
           </div>
         </div>
         <p>
@@ -182,7 +181,9 @@
       onclick={() => {
         draft = structuredClone($state.snapshot(settings));
         errors = [];
-      }}>Descartar ajustes</button
-    ><small>Somente nesta página; nada é persistido em disco.</small>
+      }}
+    >
+      Descartar ajustes
+    </button><small>Somente nesta página; nada é persistido em disco.</small>
   </div>
 </form>
