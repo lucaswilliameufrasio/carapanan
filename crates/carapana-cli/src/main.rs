@@ -1290,7 +1290,7 @@ fn run_client(
             session_id,
             provider,
         } => {
-            if carapana_storage::contains_private_key_pem_marker(provider.as_bytes()) {
+            if carapana_storage::release_is_restricted(provider.as_bytes()) {
                 return Err("provider id contains protected content; nothing was sent".into());
             }
             let response = operator_effect(
@@ -1336,7 +1336,7 @@ fn run_client(
             session_id,
             provider,
         } => {
-            if carapana_storage::contains_private_key_pem_marker(provider.as_bytes()) {
+            if carapana_storage::release_is_restricted(provider.as_bytes()) {
                 return Err("provider id contains protected content; nothing was changed".into());
             }
             let response = operator_effect(
@@ -1679,10 +1679,11 @@ fn run_chatgpt(command: ChatGptCommands, output: &mut impl Write) -> Result<(), 
 
 fn validate_account_summaries(summaries: &[carapana_openai::AccountSummary]) -> io::Result<()> {
     for summary in summaries {
-        if carapana_storage::contains_private_key_pem_marker(summary.client_id.as_bytes())
-            || summary.email.as_deref().is_some_and(|email| {
-                carapana_storage::contains_private_key_pem_marker(email.as_bytes())
-            })
+        if carapana_storage::release_is_restricted(summary.client_id.as_bytes())
+            || summary
+                .email
+                .as_deref()
+                .is_some_and(|email| carapana_storage::release_is_restricted(email.as_bytes()))
         {
             return Err(io::Error::other(
                 "account metadata contains protected content",
@@ -1716,16 +1717,15 @@ fn write_sign_in_summary(
     summary: &carapana_openai::AccountSummary,
 ) -> io::Result<()> {
     writeln!(output, "ChatGPT account authorized.")?;
-    let client_id =
-        if carapana_storage::contains_private_key_pem_marker(summary.client_id.as_bytes()) {
-            "[protected content hidden]".to_owned()
-        } else {
-            terminal_field(&summary.client_id)
-        };
+    let client_id = if carapana_storage::release_is_restricted(summary.client_id.as_bytes()) {
+        "[protected content hidden]".to_owned()
+    } else {
+        terminal_field(&summary.client_id)
+    };
     writeln!(output, "client_id: {client_id}")?;
     if let Some(email) = summary.email.as_deref().filter(|email| {
         is_safe_terminal_text(email, 320)
-            && !carapana_storage::contains_private_key_pem_marker(email.as_bytes())
+            && !carapana_storage::release_is_restricted(email.as_bytes())
     }) {
         writeln!(output, "account: {email}")?;
     }

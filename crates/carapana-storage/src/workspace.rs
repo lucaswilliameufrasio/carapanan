@@ -519,7 +519,7 @@ impl WorkspaceMetadata {
                 return Err(WorkspaceFileReadError::Changed(relative_path.to_owned()));
             }
 
-            if crate::sensitive_content::contains_private_key_pem_marker(&contents) {
+            if crate::sensitive_content::release_is_restricted(&contents) {
                 return Err(WorkspaceFileReadError::SensitiveContent);
             }
 
@@ -786,7 +786,7 @@ fn is_sensitive_path(path: &Path) -> bool {
         let Component::Normal(name) = component else {
             continue;
         };
-        if crate::sensitive_content::contains_private_key_pem_marker(name.as_encoded_bytes()) {
+        if crate::sensitive_content::release_is_restricted(name.as_encoded_bytes()) {
             return true;
         }
         let name = name.to_string_lossy().to_lowercase();

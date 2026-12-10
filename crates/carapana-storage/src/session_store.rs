@@ -383,11 +383,11 @@ fn create_session_with_optional_workspace(
 ) -> Result<PersistedSession, SessionStoreError> {
     validate_session_id(session_id)?;
     validate_timestamp(now_ms)?;
-    if crate::sensitive_content::contains_private_key_pem_marker(session_id.as_bytes()) {
+    if crate::sensitive_content::release_is_restricted(session_id.as_bytes()) {
         return Err(SessionStoreError::SensitiveSessionId);
     }
     if workspace.as_ref().is_some_and(|metadata| {
-        crate::sensitive_content::contains_private_key_pem_marker(
+        crate::sensitive_content::release_is_restricted(
             metadata.path().as_os_str().as_encoded_bytes(),
         )
     }) {
@@ -462,7 +462,7 @@ pub(super) fn enqueue_message(
     ];
     if fields
         .iter()
-        .any(|field| crate::sensitive_content::contains_private_key_pem_marker(field.as_bytes()))
+        .any(|field| crate::sensitive_content::release_is_restricted(field.as_bytes()))
     {
         return Err(SessionStoreError::SensitiveMessage);
     }
@@ -647,10 +647,10 @@ fn validate_edit_content(text: &str, selection: &Selection) -> Result<(), Sessio
     {
         return Err(SessionStoreError::InvalidMessageContent);
     }
-    if crate::sensitive_content::contains_private_key_pem_marker(text.as_bytes())
-        || fields.iter().any(|field| {
-            crate::sensitive_content::contains_private_key_pem_marker(field.as_bytes())
-        })
+    if crate::sensitive_content::release_is_restricted(text.as_bytes())
+        || fields
+            .iter()
+            .any(|field| crate::sensitive_content::release_is_restricted(field.as_bytes()))
     {
         return Err(SessionStoreError::SensitiveMessage);
     }
@@ -710,9 +710,8 @@ fn record_workspace_file(
     validate_session_id(session_id)?;
     validate_timestamp(now_ms)?;
     let relative_path = relative_path.as_ref();
-    if crate::sensitive_content::contains_private_key_pem_marker(
-        relative_path.as_os_str().as_encoded_bytes(),
-    ) {
+    if crate::sensitive_content::release_is_restricted(relative_path.as_os_str().as_encoded_bytes())
+    {
         return Err(SessionStoreError::SensitiveWorkspacePath);
     }
     let transaction = database

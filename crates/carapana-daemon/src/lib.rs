@@ -348,9 +348,7 @@ impl DaemonRuntime {
                 match result {
                     Ok((event_sequence, Some(item), has_more_items)) => {
                         match serde_json::to_vec(&item) {
-                            Ok(encoded)
-                                if carapana_storage::contains_private_key_pem_marker(&encoded) =>
-                            {
+                            Ok(encoded) if carapana_storage::release_is_restricted(&encoded) => {
                                 DaemonResponse::QueueItemFragment {
                                     result: Fragment::ContentRejected,
                                 }
@@ -1167,7 +1165,7 @@ impl DaemonRuntime {
             if model.trim().is_empty()
                 || model.len() > MAX_SELECTION_FIELD_BYTES
                 || !seen.insert(model.as_str())
-                || carapana_storage::contains_private_key_pem_marker(model.as_bytes())
+                || carapana_storage::release_is_restricted(model.as_bytes())
             {
                 return Err(DaemonErrorCode::CatalogRejected);
             }
@@ -1223,18 +1221,14 @@ impl DaemonRuntime {
     }
 
     /// Scan the stored message and workspace path, require this process's share allowance,
-    /// then build a request only when a catalog resolves the selection. The request is dropped
-    /// here. Nothing is sent. A missing marker does not make the content safe.
+    /// then resolve the catalog. Unclassified content does not build a request. Nothing is sent.
     pub(crate) fn decide_queued_turn(
         &self,
         session_id: &str,
         message_id: &str,
         catalog: Option<&carapana_core::provider::ProviderCatalog>,
     ) -> Result<carapana_protocol::QueuedTurnStatus, DaemonErrorCode> {
-        use carapana_core::provider::{
-            ProviderMessage, ProviderMessageRole, SelectionResolutionError,
-        };
-        use carapana_core::provider_turn::{PrepareError, prepare_remote_turn};
+        use carapana_core::provider::SelectionResolutionError;
         use carapana_protocol::QueuedTurnStatus;
 
         let session = self.registry.get(session_id).map_err(|error| match error {
@@ -1245,7 +1239,7 @@ impl DaemonRuntime {
         let Some(message) = message else {
             return Ok(QueuedTurnStatus::MessageNotQueued);
         };
-        if stored_turn_has_private_key_marker(&session, message) {
+        if stored_turn_is_restricted(&session, message) {
             return Ok(QueuedTurnStatus::SensitiveMarker);
         }
         let Some(consent) = self.share_consent.get(session_id) else {
@@ -1257,45 +1251,22 @@ impl DaemonRuntime {
         let Some(catalog) = catalog else {
             return Ok(QueuedTurnStatus::ProviderUnavailable);
         };
-        let selection = match catalog.resolve(&message.selection) {
-            Ok(selection) => selection,
+        match catalog.resolve(&message.selection) {
+            Ok(_resolved) => Ok(QueuedTurnStatus::Unclassified),
             Err(SelectionResolutionError::ProviderUnavailable) => {
-                return Ok(QueuedTurnStatus::ProviderUnavailable);
+                Ok(QueuedTurnStatus::ProviderUnavailable)
             }
             Err(SelectionResolutionError::ModelUnavailable) => {
-                return Ok(QueuedTurnStatus::ModelUnavailable);
+                Ok(QueuedTurnStatus::ModelUnavailable)
             }
             Err(SelectionResolutionError::VariantUnsupported) => {
-                return Ok(QueuedTurnStatus::VariantUnsupported);
+                Ok(QueuedTurnStatus::VariantUnsupported)
             }
-        };
-        let request = prepare_remote_turn(
-            consent,
-            &message.selection.provider,
-            selection,
-            vec![ProviderMessage {
-                role: ProviderMessageRole::User,
-                content: message.text.clone(),
-            }],
-            false,
-        );
-        match request {
-            Ok(request) => {
-                drop(request);
-                Ok(QueuedTurnStatus::Ready)
-            }
-            Err(PrepareError::NeedsConfirmation) => Ok(QueuedTurnStatus::NeedsConfirmation),
-            Err(PrepareError::SensitiveMarker) => Ok(QueuedTurnStatus::SensitiveMarker),
-            Err(
-                PrepareError::EmptyProvider
-                | PrepareError::ProviderMismatch
-                | PrepareError::EmptyMessages,
-            ) => Ok(QueuedTurnStatus::ProviderUnavailable),
         }
     }
 }
 
-fn stored_turn_has_private_key_marker(
+fn stored_turn_is_restricted(
     session: &PersistedSession,
     message: &carapana_protocol::QueuedMessage,
 ) -> bool {
@@ -1310,7 +1281,7 @@ fn stored_turn_has_private_key_marker(
         message.selection.variant.as_str(),
     ];
     for field in fields {
-        if carapana_storage::contains_private_key_pem_marker(field.as_bytes()) {
+        if carapana_storage::release_is_restricted(field.as_bytes()) {
             return true;
         }
     }
@@ -1318,9 +1289,7 @@ fn stored_turn_has_private_key_marker(
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            if carapana_storage::contains_private_key_pem_marker(
-                workspace.path().as_os_str().as_bytes(),
-            ) {
+            if carapana_storage::release_is_restricted(workspace.path().as_os_str().as_bytes()) {
                 return true;
             }
         }
@@ -1900,7 +1869,7 @@ mod tests {
         let ready = runtime
             .decide_queued_turn(&session_id, &message_id, Some(&catalog))
             .unwrap();
-        assert_eq!(ready, QueuedTurnStatus::Ready);
+        assert_eq!(ready, QueuedTurnStatus::Unclassified);
         let assessment = runtime.handle(Envelope::new(DaemonRequest::AssessQueuedTurn {
             session_id: session_id.clone(),
             message_id: message_id.clone(),
@@ -1936,6 +1905,30 @@ mod tests {
                 code: DaemonErrorCode::InvalidQueuedMessage,
             }
         ));
+        let known_form = crate::ipc::handle_under_local_desk(
+            &mut runtime,
+            Envelope::new(DaemonRequest::EnqueueMessage {
+                session_id: session_id.clone(),
+                text: "API_KEY=synthetic-value".into(),
+                selection: Selection {
+                    profile: "ask".into(),
+                    work: WorkMode::Execute,
+                    autonomy: Autonomy::Ask,
+                    provider: "mock".into(),
+                    model: "mock-model".into(),
+                    variant: "default".into(),
+                },
+                origin: MessageOrigin::Cli,
+            }),
+        );
+        assert!(matches!(
+            known_form.payload,
+            DaemonResponse::Error {
+                code: DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+        let encoded_form = serde_json::to_string(&known_form).unwrap();
+        assert!(!encoded_form.contains("synthetic-value"));
 
         let reopened = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 11).unwrap();
         assert_eq!(
@@ -2047,7 +2040,7 @@ mod tests {
         assert!(matches!(
             assessment.payload,
             DaemonResponse::QueuedTurnAssessment {
-                status: QueuedTurnStatus::Ready,
+                status: QueuedTurnStatus::Unclassified,
             }
         ));
 

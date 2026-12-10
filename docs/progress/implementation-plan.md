@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-08, revisão 25.
+- **Atualizado:** 2026-12-09, revisão 27.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2634,10 +2634,23 @@ verify-rust` completo não foi reexecutado depois dessas três correções.
   typescript-eslint 8.74.0, eslint-plugin-better-tailwindcss 4.11.0 e Vite 8.4.1. O link da
   marca passou a usar `resolve('/')` do SvelteKit. Oito snapshots desktop mudaram só no glifo
   do ícone de dispositivos. As três correções do Mac e o direcionamento da próxima fatia
-  continuam nesta árvore, sem commit. O checkout do Mac Mini não recebeu este upgrade.
-- **Próxima ação:** a árvore do upgrade, das correções do Mac e do direcionamento está sem
-  commit. A próxima fatia de produto continua a "primeira tarefa real ponta a ponta", começando
-  pelo gate 1 (classificador de conteúdo). O teste
+  entraram no commit `a2e0ffd`. O checkout do Mac Mini não recebeu este upgrade.
+- **Classificador parcial, 2026-12-09:** formas conhecidas são marcador PEM, atribuição cujo
+  nome termina em `API_KEY`, `TOKEN`, `PASSWORD` ou `SECRET`, e `Bearer` seguido de pelo menos
+  20 bytes de credencial. `ContentRelease` não tem variante segura: restrito e não classificado
+  retornam `may_leave_the_machine == false`. `decide_queued_turn` não monta pedido e responde
+  `unclassified` quando o catálogo resolve. Enfileirar `API_KEY=synthetic-value` é recusado e o
+  valor não aparece no erro. Os pontos que já recusavam PEM, inclusive a cauda capturada, usam
+  a mesma recusa. O scanner de forma conhecida gruda entre pedaços do mesmo stream e continua
+  valendo depois que a cauda expulsa os bytes; pedaços de streams diferentes não se juntam, e
+  byte rejeitado pelo orçamento não entra. O prefixo PEM incompleto continua no scanner antigo.
+  A UI local ainda mostra o texto não classificado da própria fila. Isso não prova um
+  classificador geral. `make verify-rust` foi executado duas vezes com `TMPDIR=/var/tmp` e os
+  descritores 3–255 fechados. Nas duas, o único teste vermelho foi
+  `should_block_removal_after_real_terminal_resize`, com a suíte PTY em 12 s. A mesma suíte,
+  sozinha, ficou 18/18 em 2,83 s. O harness não foi afrouxado. O teste do clique segue ignorado
+  e vermelho de propósito. Esta fatia entra no commit do classificador e continua parcial.
+- **Próxima ação:** o teste
   `gate_2_mutation_without_operator_click_must_not_run` segue ignorado e vermelho de propósito.
   Manter a saída sem marcador fora de UI, log, artefato e provider. A ausência de marcador não
   torna a saída segura. O clique real e o peer do mesmo UID continuam sem prova. Manter tool

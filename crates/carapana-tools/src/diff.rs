@@ -104,8 +104,8 @@ pub fn create_text_diff_preview(
     if before.as_bytes().contains(&0) || after.as_bytes().contains(&0) {
         return Err(TextDiffPreviewError::BinaryInput);
     }
-    if carapana_storage::contains_private_key_pem_marker(before.as_bytes())
-        || carapana_storage::contains_private_key_pem_marker(after.as_bytes())
+    if carapana_storage::release_is_restricted(before.as_bytes())
+        || carapana_storage::release_is_restricted(after.as_bytes())
     {
         return Err(TextDiffPreviewError::SensitiveContent);
     }

@@ -762,14 +762,14 @@ where
             .map_err(|_| QueueItemReadError::ItemExceedsBudget)?;
         data.extend_from_slice(&bytes);
         if data.len() == total {
-            if carapana_storage::contains_private_key_pem_marker(&data) {
+            if carapana_storage::release_is_restricted(&data) {
                 return Err(QueueItemReadError::ContentRejected);
             }
             let item: carapana_protocol::QueuedMessage =
                 serde_json::from_slice(&data).map_err(|_| QueueItemReadError::InvalidFragment)?;
             let canonical =
                 serde_json::to_vec(&item).map_err(|_| QueueItemReadError::InvalidFragment)?;
-            if carapana_storage::contains_private_key_pem_marker(&canonical) {
+            if carapana_storage::release_is_restricted(&canonical) {
                 return Err(QueueItemReadError::ContentRejected);
             }
             return Ok(QueueItemRead {
@@ -1301,7 +1301,7 @@ where
 fn read_checked_response<R: Read>(reader: &mut R) -> Result<Envelope<DaemonResponse>, IpcError> {
     let response: Envelope<DaemonResponse> = read_json_frame(reader)?;
     let canonical = serde_json::to_vec(&response)?;
-    if carapana_storage::contains_private_key_pem_marker(&canonical) {
+    if carapana_storage::release_is_restricted(&canonical) {
         return Err(IpcError::InvalidFrame);
     }
     Ok(response)
@@ -1355,7 +1355,7 @@ fn write_checked_response<W: Write>(
     }
     let mut frame = Vec::new();
     write_json_frame(&mut frame, response)?;
-    if carapana_storage::contains_private_key_pem_marker(&frame) {
+    if carapana_storage::release_is_restricted(&frame) {
         return Err(IpcError::InvalidFrame);
     }
     writer.write_all(&frame)?;
@@ -1367,7 +1367,7 @@ fn write_checked_response<W: Write>(
 // the narrow marker rule. This runs before dispatch and does not classify other secrets.
 fn check_request_content(request: &Envelope<DaemonRequest>) -> Result<(), IpcError> {
     let canonical = serde_json::to_vec(request)?;
-    if carapana_storage::contains_private_key_pem_marker(&canonical) {
+    if carapana_storage::release_is_restricted(&canonical) {
         return Err(IpcError::InvalidFrame);
     }
     Ok(())

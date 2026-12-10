@@ -33,7 +33,7 @@ const PRIVATE_KEY_MARKERS: [&str; 5] = [
 // Only exact known markers are denied; all other text remains untrusted.
 fn split_checked_text(mut pending: String, delta: &str) -> Result<(String, String), ()> {
     pending.push_str(delta);
-    if carapana_storage::contains_private_key_pem_marker(pending.as_bytes()) {
+    if carapana_storage::release_is_restricted(pending.as_bytes()) {
         return Err(());
     }
     let mut held = 0;
@@ -663,7 +663,7 @@ fn response_request_body(request: &ProviderRequest) -> Result<Value, ProviderErr
     {
         return Err(ProviderError::ModelUnavailable(ProviderRemoteError::local()));
     }
-    if carapana_storage::contains_private_key_pem_marker(request.selection.model.as_bytes()) {
+    if carapana_storage::release_is_restricted(request.selection.model.as_bytes()) {
         return Err(ProviderError::SensitiveInput);
     }
     let mut instructions: Vec<&str> = Vec::new();
@@ -742,11 +742,11 @@ fn parse_models(payload: Value, status: u16) -> Result<Vec<ChatGptModel>, Provid
         };
         if slug.trim().is_empty()
             || slug.len() > 200
-            || carapana_storage::contains_private_key_pem_marker(slug.as_bytes())
+            || carapana_storage::release_is_restricted(slug.as_bytes())
             || !slug.bytes().all(|byte| byte.is_ascii_graphic())
             || display_name.trim().is_empty()
             || display_name.len() > 200
-            || carapana_storage::contains_private_key_pem_marker(display_name.as_bytes())
+            || carapana_storage::release_is_restricted(display_name.as_bytes())
             || display_name.chars().any(|character| {
                 character.is_control()
                     || matches!(character as u32, 0x061c | 0x200e..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
@@ -790,7 +790,7 @@ fn parse_tool_call(payload: &Value) -> Result<Option<ProviderEvent>, ()> {
         return Err(());
     }
     for field in [id, name, arguments_json] {
-        if carapana_storage::contains_private_key_pem_marker(field.as_bytes()) {
+        if carapana_storage::release_is_restricted(field.as_bytes()) {
             return Err(());
         }
     }
@@ -899,10 +899,10 @@ impl<'de> Deserialize<'de> for UniqueJson {
 // JSON encoded in strings remains untrusted and requires independent validation before execution.
 fn json_contains_private_key_marker(value: &Value) -> bool {
     match value {
-        Value::String(text) => carapana_storage::contains_private_key_pem_marker(text.as_bytes()),
+        Value::String(text) => carapana_storage::release_is_restricted(text.as_bytes()),
         Value::Array(items) => items.iter().any(json_contains_private_key_marker),
         Value::Object(items) => items.iter().any(|(key, value)| {
-            carapana_storage::contains_private_key_pem_marker(key.as_bytes())
+            carapana_storage::release_is_restricted(key.as_bytes())
                 || json_contains_private_key_marker(value)
         }),
         _ => false,

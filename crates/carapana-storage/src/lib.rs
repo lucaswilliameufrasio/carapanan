@@ -7,7 +7,10 @@ use rusqlite::{Connection, TransactionBehavior};
 mod artifact_store;
 mod preparation_admission;
 mod sensitive_content;
-pub use sensitive_content::{PrivateKeyMarkerStream, contains_private_key_pem_marker};
+pub use sensitive_content::{
+    ContentRelease, PrivateKeyMarkerStream, SecretFormStream, classify_release,
+    contains_private_key_pem_marker, release_is_restricted,
+};
 mod session_store;
 mod user_database;
 mod workspace;

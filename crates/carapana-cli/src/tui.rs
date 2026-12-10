@@ -895,7 +895,7 @@ impl App {
                 Some("queue a message before choosing a provider; nothing was sent".into());
             return;
         };
-        if carapana_storage::contains_private_key_pem_marker(provider.as_bytes()) {
+        if carapana_storage::release_is_restricted(provider.as_bytes()) {
             self.error = Some("provider id contains protected content; nothing was sent".into());
             return;
         }
@@ -3668,7 +3668,7 @@ fn valid_selection_value(value: &str) -> bool {
 const PROTECTED_TUI_CONTENT: &str = "[protected content hidden]";
 
 fn safe_tui_text(value: &str) -> String {
-    if carapana_storage::contains_private_key_pem_marker(value.as_bytes()) {
+    if carapana_storage::release_is_restricted(value.as_bytes()) {
         return PROTECTED_TUI_CONTENT.to_owned();
     }
     super::terminal_field(value)
@@ -3689,10 +3689,7 @@ fn removal_id_pages(id: &str) -> Vec<String> {
 fn cursor_preview_scroll(draft: &QueueEditDraft, width: u16, height: u16) -> Option<u16> {
     use ratatui::{buffer::Buffer, text::Span, widgets::Widget};
 
-    if width == 0
-        || height == 0
-        || carapana_storage::contains_private_key_pem_marker(draft.text.as_bytes())
-    {
+    if width == 0 || height == 0 || carapana_storage::release_is_restricted(draft.text.as_bytes()) {
         return None;
     }
     let before_cursor = draft.text.get(..draft.cursor_byte)?;
@@ -3749,7 +3746,7 @@ fn sanitize_tui_lines(lines: &mut [Line<'static>]) {
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
-        if carapana_storage::contains_private_key_pem_marker(combined.as_bytes()) {
+        if carapana_storage::release_is_restricted(combined.as_bytes()) {
             line.spans = vec![PROTECTED_TUI_CONTENT.into()];
             continue;
         }
@@ -4408,7 +4405,7 @@ fn draw_dialog(frame: &mut Frame<'_>, dialog: &DialogState, error: Option<&str>)
                     "{field:?}: {}",
                     safe_tui_text(&input.0)
                 ))]
-            } else if carapana_storage::contains_private_key_pem_marker(draft.text.as_bytes()) {
+            } else if carapana_storage::release_is_restricted(draft.text.as_bytes()) {
                 vec![Line::from(PROTECTED_TUI_CONTENT)]
             } else {
                 let mut preview = draft.text.clone();
@@ -4812,6 +4809,9 @@ pub(super) fn queued_turn_assessment_sentence(status: QueuedTurnStatus) -> &'sta
         QueuedTurnStatus::ModelUnavailable => "The saved model is unavailable. Nothing was sent.",
         QueuedTurnStatus::VariantUnsupported => {
             "The saved variant is unsupported. Nothing was sent."
+        }
+        QueuedTurnStatus::Unclassified => {
+            "The queued message is unclassified, so no request was built. Nothing was sent."
         }
         QueuedTurnStatus::Ready => "A request was allowed and discarded. Nothing was sent.",
     }

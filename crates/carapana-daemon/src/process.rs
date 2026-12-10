@@ -544,7 +544,7 @@ fn validate_process_session_id(session_id: &str) -> Result<(), ProcessError> {
     if session_id.trim().is_empty()
         || session_id.len() > 256
         || session_id.chars().any(char::is_control)
-        || carapana_storage::contains_private_key_pem_marker(session_id.as_bytes())
+        || carapana_storage::release_is_restricted(session_id.as_bytes())
     {
         return Err(ProcessError::InvalidSessionId);
     }
@@ -667,11 +667,11 @@ fn process_fields_contain_private_key_marker(
     working_directory: &[u8],
     arguments: &[String],
 ) -> bool {
-    carapana_storage::contains_private_key_pem_marker(executable)
-        || carapana_storage::contains_private_key_pem_marker(working_directory)
+    carapana_storage::release_is_restricted(executable)
+        || carapana_storage::release_is_restricted(working_directory)
         || arguments
             .iter()
-            .any(|argument| carapana_storage::contains_private_key_pem_marker(argument.as_bytes()))
+            .any(|argument| carapana_storage::release_is_restricted(argument.as_bytes()))
 }
 
 fn host_request_contains_private_key_marker(request: &HostStartRequest) -> bool {

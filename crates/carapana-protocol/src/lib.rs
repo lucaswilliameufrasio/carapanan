@@ -603,7 +603,8 @@ pub enum DaemonErrorCode {
 }
 
 /// Content-free result of deciding whether a queued message could leave the machine.
-/// `Ready` means a request was built and discarded. It does not mean anything was sent.
+/// `Ready` is retained for older callers. The current decision does not return it:
+/// unclassified bytes are not permission to build a request, and nothing is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueuedTurnStatus {
@@ -613,6 +614,8 @@ pub enum QueuedTurnStatus {
     ProviderUnavailable,
     ModelUnavailable,
     VariantUnsupported,
+    /// The catalog resolved and the message is still unclassified. No request was built.
+    Unclassified,
     Ready,
 }
 

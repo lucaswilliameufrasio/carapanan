@@ -183,7 +183,7 @@ impl WorkspaceMetadata {
                 relative_path.to_owned(),
             ));
         }
-        if crate::sensitive_content::contains_private_key_pem_marker(replacement) {
+        if crate::sensitive_content::release_is_restricted(replacement) {
             return Err(WorkspaceFileWriteError::SensitiveContent);
         }
 
@@ -253,7 +253,7 @@ fn read_file_snapshot_unix(
         return Err(WorkspaceFileReadError::Changed(relative_path.to_owned()));
     }
 
-    if crate::sensitive_content::contains_private_key_pem_marker(&contents)
+    if crate::sensitive_content::release_is_restricted(&contents)
         || attributes_contain_private_key_marker(&attributes_after)
     {
         return Err(WorkspaceFileReadError::SensitiveContent);
@@ -781,8 +781,8 @@ impl fmt::Debug for ExtendedAttribute {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn attributes_contain_private_key_marker(attributes: &[ExtendedAttribute]) -> bool {
     attributes.iter().any(|attribute| {
-        crate::sensitive_content::contains_private_key_pem_marker(&attribute.name)
-            || crate::sensitive_content::contains_private_key_pem_marker(&attribute.value)
+        crate::sensitive_content::release_is_restricted(&attribute.name)
+            || crate::sensitive_content::release_is_restricted(&attribute.value)
     })
 }
 

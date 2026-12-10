@@ -7,7 +7,7 @@
 #[cfg(unix)]
 pub mod pipes;
 
-use carapana_storage::PrivateKeyMarkerStream;
+use carapana_storage::{PrivateKeyMarkerStream, SecretFormStream};
 use std::collections::VecDeque;
 
 pub const MAX_OUTPUT_TAIL_BYTES: usize = 16 * 1024 * 1024;
@@ -86,6 +86,8 @@ pub struct ProcessOutputCapture {
     accepted_bytes: u64,
     stdout_markers: PrivateKeyMarkerStream,
     stderr_markers: PrivateKeyMarkerStream,
+    stdout_forms: SecretFormStream,
+    stderr_forms: SecretFormStream,
 }
 
 impl ProcessOutputCapture {
@@ -97,6 +99,8 @@ impl ProcessOutputCapture {
             accepted_bytes: 0,
             stdout_markers: PrivateKeyMarkerStream::default(),
             stderr_markers: PrivateKeyMarkerStream::default(),
+            stdout_forms: SecretFormStream::default(),
+            stderr_forms: SecretFormStream::default(),
         }
     }
 
@@ -113,8 +117,14 @@ impl ProcessOutputCapture {
             .saturating_sub(self.accepted_bytes);
         let accepted = chunk.len().min(remaining as usize);
         match stream {
-            OutputStream::Stdout => self.stdout_markers.scan(&chunk[..accepted]),
-            OutputStream::Stderr => self.stderr_markers.scan(&chunk[..accepted]),
+            OutputStream::Stdout => {
+                self.stdout_markers.scan(&chunk[..accepted]);
+                self.stdout_forms.scan(&chunk[..accepted]);
+            }
+            OutputStream::Stderr => {
+                self.stderr_markers.scan(&chunk[..accepted]);
+                self.stderr_forms.scan(&chunk[..accepted]);
+            }
         }
         let (tail, tail_limit) = match stream {
             OutputStream::Stdout => (&mut self.stdout, self.policy.stdout_tail_bytes),
@@ -140,7 +150,23 @@ impl ProcessOutputCapture {
     }
 
     pub(crate) fn contains_private_key_marker(&self) -> bool {
-        self.stdout_markers.detected_or_incomplete() || self.stderr_markers.detected_or_incomplete()
+        self.stdout_markers.detected_or_incomplete()
+            || self.stderr_markers.detected_or_incomplete()
+            || self.stdout_forms.detected()
+            || self.stderr_forms.detected()
+            || self.retained_is_restricted(OutputStream::Stdout)
+            || self.retained_is_restricted(OutputStream::Stderr)
+    }
+
+    fn retained_is_restricted(&self, stream: OutputStream) -> bool {
+        let (first, second) = self.tail_slices(stream);
+        if second.is_empty() {
+            return carapana_storage::release_is_restricted(first);
+        }
+        let mut combined = Vec::with_capacity(first.len() + second.len());
+        combined.extend_from_slice(first);
+        combined.extend_from_slice(second);
+        carapana_storage::release_is_restricted(&combined)
     }
 
     /// At most two slices of raw untrusted bytes, in stream order. Not safe to display/log/share.
@@ -169,7 +195,7 @@ impl ProcessOutputCapture {
 pub(crate) fn contains_known_or_incomplete_private_key_marker(bytes: &[u8]) -> bool {
     let mut markers = PrivateKeyMarkerStream::default();
     markers.scan(bytes);
-    markers.detected_or_incomplete()
+    markers.detected_or_incomplete() || carapana_storage::release_is_restricted(bytes)
 }
 
 struct StreamTail {
@@ -243,6 +269,47 @@ mod tests {
                 assert_eq!(capture.stats(OutputStream::Stdout).retained_bytes, 2);
             }
         }
+    }
+
+    #[test]
+    fn should_detect_a_secret_assignment_across_chunks_after_tail_eviction() {
+        let forms: [&[u8]; 2] = [
+            b"API_KEY=synthetic-value",
+            b"Bearer synthetic-token-value-ok",
+        ];
+        for form in forms {
+            for split in 1..form.len() {
+                let mut capture =
+                    ProcessOutputCapture::new(OutputCapturePolicy::new(2, 2, 1024).unwrap());
+                capture
+                    .append(OutputStream::Stdout, &form[..split])
+                    .unwrap();
+                capture
+                    .append(OutputStream::Stdout, &form[split..])
+                    .unwrap();
+                capture
+                    .append(OutputStream::Stdout, b"trailing content evicts the form")
+                    .unwrap();
+                assert!(capture.contains_private_key_marker());
+                assert_eq!(capture.stats(OutputStream::Stdout).retained_bytes, 2);
+                let retained = tail(&capture, OutputStream::Stdout);
+                assert!(!carapana_storage::release_is_restricted(&retained));
+            }
+        }
+        let mut split_streams =
+            ProcessOutputCapture::new(OutputCapturePolicy::new(64, 64, 1024).unwrap());
+        split_streams
+            .append(OutputStream::Stdout, b"API_KEY=")
+            .unwrap();
+        split_streams
+            .append(OutputStream::Stderr, b"synthetic-value")
+            .unwrap();
+        assert!(!split_streams.contains_private_key_marker());
+        let mut bounded = ProcessOutputCapture::new(OutputCapturePolicy::new(0, 0, 1).unwrap());
+        bounded
+            .append(OutputStream::Stdout, b"API_KEY=synthetic-value")
+            .unwrap();
+        assert!(!bounded.contains_private_key_marker());
     }
 
     #[test]
