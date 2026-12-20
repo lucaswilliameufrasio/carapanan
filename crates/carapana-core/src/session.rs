@@ -3,7 +3,10 @@
 //! This coordinator emits protocol events but does not call a provider, execute work,
 //! persist state, or make authorization decisions.
 
-use crate::queue::WorkQueue;
+use crate::{
+    completion::{CompletionGate, CompletionStatus},
+    queue::WorkQueue,
+};
 use carapana_protocol::{ContractError, ErrorCode, Outcome, QueuedMessage, SessionEvent};
 use std::collections::HashSet;
 
@@ -39,13 +42,12 @@ impl SessionError {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 struct ActiveMessage {
     message: QueuedMessage,
     status: SessionStatus,
+    completion: CompletionGate,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionEngine {
     queue: WorkQueue<QueuedMessage>,
     active: Option<ActiveMessage>,
@@ -95,6 +97,7 @@ impl SessionEngine {
         self.active = Some(ActiveMessage {
             message,
             status: SessionStatus::Running,
+            completion: CompletionGate::new(),
         });
         Ok(Some(event))
     }
@@ -104,6 +107,9 @@ impl SessionEngine {
         if active.status == SessionStatus::Paused {
             return Err(SessionError::AlreadyPaused);
         }
+        // A pause requires fresh caller-verified observations after explicit resumption. A new
+        // gate also prevents in-flight attempts from the previous review from being reused.
+        active.completion = CompletionGate::new();
         active.status = SessionStatus::Paused;
         Ok(SessionEvent::Paused { reason })
     }
@@ -124,12 +130,29 @@ impl SessionEngine {
         if active.status == SessionStatus::Paused {
             return Err(SessionError::AlreadyPaused);
         }
+        if outcome != Outcome::Success {
+            return self.pause(outcome);
+        }
+        match active.completion.status() {
+            CompletionStatus::Incomplete => return self.pause(Outcome::ValidationIncomplete),
+            CompletionStatus::Failed => return self.pause(Outcome::Failure),
+            CompletionStatus::Passed => {}
+        }
         let message_id = active.message.id.clone();
         self.active = None;
         Ok(SessionEvent::Completed {
             message_id,
             outcome,
         })
+    }
+
+    /// Mock-only bookkeeping; the caller must verify observations and advance stale revisions.
+    pub fn completion_gate_mut(&mut self) -> Result<&mut CompletionGate, SessionError> {
+        let active = self.active.as_mut().ok_or(SessionError::NoActiveMessage)?;
+        if active.status == SessionStatus::Paused {
+            return Err(SessionError::AlreadyPaused);
+        }
+        Ok(&mut active.completion)
     }
 
     pub fn status(&self) -> Option<SessionStatus> {
@@ -168,6 +191,22 @@ mod tests {
         }
     }
 
+    fn mark_checks_passed(engine: &mut SessionEngine) {
+        use crate::completion::{CheckResult, CompletionCheck};
+        let gate = engine.completion_gate_mut().unwrap();
+        for check in [
+            CompletionCheck::Requirements,
+            CompletionCheck::Diff,
+            CompletionCheck::Tests,
+            CompletionCheck::Build,
+            CompletionCheck::RuntimeEvidence,
+            CompletionCheck::TodoStubScan,
+        ] {
+            let attempt = gate.begin(gate.revision(), check).unwrap();
+            gate.finish(attempt, CheckResult::Passed).unwrap();
+        }
+    }
+
     #[test]
     fn should_emit_queue_start_and_completion_events_in_fifo_order() {
         let mut engine = SessionEngine::new();
@@ -191,6 +230,7 @@ mod tests {
             Some("m1")
         );
         assert_eq!(engine.start_next(), Err(SessionError::AlreadyProcessing));
+        mark_checks_passed(&mut engine);
         assert_eq!(
             engine.complete(Outcome::Success),
             Ok(SessionEvent::Completed {
@@ -240,6 +280,131 @@ mod tests {
     }
 
     #[test]
+    fn non_success_completion_pauses_and_preserves_active_and_queued_messages() {
+        for outcome in [
+            Outcome::Failure,
+            Outcome::ValidationIncomplete,
+            Outcome::ApprovalPending,
+        ] {
+            let mut engine = SessionEngine::new();
+            engine.enqueue(message("m1")).unwrap();
+            engine.enqueue(message("m2")).unwrap();
+            engine.start_next().unwrap();
+            assert_eq!(
+                engine.complete(outcome),
+                Ok(SessionEvent::Paused { reason: outcome })
+            );
+            assert_eq!(engine.status(), Some(SessionStatus::Paused));
+            assert_eq!(engine.active_message().unwrap().id, "m1");
+            assert_eq!(
+                engine
+                    .queued_messages()
+                    .map(|item| item.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["m2"]
+            );
+            assert_eq!(engine.start_next(), Err(SessionError::AlreadyProcessing));
+            assert_eq!(
+                engine.complete(Outcome::Success),
+                Err(SessionError::AlreadyPaused)
+            );
+            engine.resume().unwrap();
+            mark_checks_passed(&mut engine);
+            engine.complete(Outcome::Success).unwrap();
+            assert!(
+                matches!(engine.start_next(), Ok(Some(SessionEvent::Started { message_id })) if message_id == "m2")
+            );
+        }
+    }
+
+    #[test]
+    fn mock_success_without_validation_pauses_instead_of_advancing_queue() {
+        let mut engine = SessionEngine::new();
+        engine.enqueue(message("m1")).unwrap();
+        engine.enqueue(message("m2")).unwrap();
+        engine.start_next().unwrap();
+        assert_eq!(
+            engine.complete(Outcome::Success),
+            Ok(SessionEvent::Paused {
+                reason: Outcome::ValidationIncomplete
+            })
+        );
+        assert_eq!(engine.active_message().unwrap().id, "m1");
+        assert_eq!(engine.queued_messages().next().unwrap().id, "m2");
+        assert_eq!(engine.start_next(), Err(SessionError::AlreadyProcessing));
+    }
+
+    #[test]
+    fn mock_failed_check_pauses_and_old_attempt_cannot_cross_to_next_message() {
+        use crate::completion::{AttemptError, CheckResult, CompletionCheck};
+        let mut engine = SessionEngine::new();
+        engine.enqueue(message("m1")).unwrap();
+        engine.enqueue(message("m2")).unwrap();
+        engine.start_next().unwrap();
+        let gate = engine.completion_gate_mut().unwrap();
+        let first_attempt = gate.begin(0, CompletionCheck::Tests).unwrap();
+        let failed = gate.begin(0, CompletionCheck::Tests).unwrap();
+        gate.finish(failed, CheckResult::Failed).unwrap();
+        assert_eq!(
+            engine.complete(Outcome::Success),
+            Ok(SessionEvent::Paused {
+                reason: Outcome::Failure
+            })
+        );
+        assert!(matches!(
+            engine.completion_gate_mut(),
+            Err(SessionError::AlreadyPaused)
+        ));
+        engine.resume().unwrap();
+        mark_checks_passed(&mut engine);
+        engine.complete(Outcome::Success).unwrap();
+        engine.start_next().unwrap();
+        let next = engine.completion_gate_mut().unwrap();
+        assert_eq!(
+            next.finish(first_attempt, CheckResult::Passed),
+            Err(AttemptError::ForeignGate)
+        );
+        assert_eq!(next.result(CompletionCheck::Tests), CheckResult::Incomplete);
+    }
+
+    #[test]
+    fn mock_pause_invalidates_passed_checks_and_inflight_attempts() {
+        use crate::completion::{AttemptError, CheckResult, CompletionCheck};
+        for reason in [
+            Outcome::Failure,
+            Outcome::ValidationIncomplete,
+            Outcome::ApprovalPending,
+        ] {
+            let mut engine = SessionEngine::new();
+            engine.enqueue(message("m1")).unwrap();
+            engine.enqueue(message("m2")).unwrap();
+            engine.start_next().unwrap();
+            let old = engine
+                .completion_gate_mut()
+                .unwrap()
+                .begin(0, CompletionCheck::Build)
+                .unwrap();
+            mark_checks_passed(&mut engine);
+            engine.pause(reason).unwrap();
+            engine.resume().unwrap();
+            let gate = engine.completion_gate_mut().unwrap();
+            assert_eq!(
+                gate.finish(old, CheckResult::Passed),
+                Err(AttemptError::ForeignGate)
+            );
+            assert_eq!(gate.result(CompletionCheck::Tests), CheckResult::Incomplete);
+            assert_eq!(
+                engine.complete(Outcome::Success),
+                Ok(SessionEvent::Paused {
+                    reason: Outcome::ValidationIncomplete
+                })
+            );
+            assert_eq!(engine.active_message().unwrap().id, "m1");
+            assert_eq!(engine.queued_messages().next().unwrap().id, "m2");
+        }
+    }
+
+    #[test]
     fn should_reject_empty_and_reused_message_ids() {
         let mut engine = SessionEngine::new();
         assert_eq!(
@@ -252,6 +417,7 @@ mod tests {
             Err(SessionError::DuplicateMessageId)
         );
         engine.start_next().unwrap();
+        mark_checks_passed(&mut engine);
         engine.complete(Outcome::Success).unwrap();
         assert_eq!(
             engine.enqueue(message("m1")),
