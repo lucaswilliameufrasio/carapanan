@@ -256,12 +256,41 @@ impl LocalOperatorDesk {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalControlError {
     Rejected,
+    /// The desk opened a request and did not approve it. The effect was not run.
+    AwaitingOperator,
 }
 
-/// Approve `subject` with `desk` and run `effect` while that request is still alive.
-/// Dropping the request revokes the token, so the effect must happen inside this call.
-/// An empty scope runs the effect too: malformed payloads keep their existing errors.
-/// The token is not serializable and is not available to the effect.
+/// One in-process record that `desk` confirmed `action` on `subject`.
+/// It is not a click, not serializable, and not reusable. A same-user peer can
+/// still mint its own desk and record its own step.
+pub struct OperatorGrant {
+    authority: OperatorAuthority,
+    action: String,
+    subject: String,
+}
+
+impl LocalOperatorDesk {
+    /// Record one operator step. Minting a desk does not call this.
+    /// An empty action or subject is not a step.
+    pub fn confirm_operator(
+        &self,
+        action: &str,
+        subject: &str,
+    ) -> Result<OperatorGrant, IdentifierError> {
+        if action.is_empty() || subject.trim().is_empty() {
+            return Err(IdentifierError::Empty);
+        }
+        Ok(OperatorGrant {
+            authority: self.authority.clone(),
+            action: action.to_owned(),
+            subject: subject.to_owned(),
+        })
+    }
+}
+
+/// Open `subject` with `desk` and do not run `effect`.
+/// An empty scope still runs the effect: malformed payloads keep their existing errors.
+/// The opened request is dropped here, so it cannot be approved later by another mint.
 pub fn with_local_control<T>(
     desk: &LocalOperatorDesk,
     workspace: &str,
@@ -270,6 +299,36 @@ pub fn with_local_control<T>(
     subject: &str,
     effect: impl FnOnce() -> T,
 ) -> Result<T, LocalControlError> {
+    let proposal = match LocalControlProposal::new(workspace, task, action, subject) {
+        Ok(proposal) => proposal,
+        Err(IdentifierError::Empty) => return Ok(effect()),
+    };
+    let _request = match desk.open(&proposal, LOCAL_CONTROL_EXPIRES, LOCAL_CONTROL_NOW) {
+        Ok(request) => request,
+        Err(_) => return Err(LocalControlError::Rejected),
+    };
+    Err(LocalControlError::AwaitingOperator)
+}
+
+/// Approve `subject` with a grant from the same desk and run `effect` while that request is alive.
+/// Dropping the request revokes the token, so the effect must happen inside this call.
+/// The grant is consumed by this call. It is not serializable and is not available to the effect.
+/// A grant is not a click.
+pub fn with_operator_grant<T>(
+    desk: &LocalOperatorDesk,
+    grant: OperatorGrant,
+    workspace: &str,
+    task: &str,
+    action: &'static str,
+    subject: &str,
+    effect: impl FnOnce() -> T,
+) -> Result<T, LocalControlError> {
+    if !Arc::ptr_eq(&desk.authority.0, &grant.authority.0) {
+        return Err(LocalControlError::Rejected);
+    }
+    if grant.action != action || grant.subject != subject {
+        return Err(LocalControlError::Rejected);
+    }
     let proposal = match LocalControlProposal::new(workspace, task, action, subject) {
         Ok(proposal) => proposal,
         Err(IdentifierError::Empty) => return Ok(effect()),
@@ -756,9 +815,25 @@ mod tests {
                 .is_ok()
         );
         let mut ran = false;
-        assert!(
+        assert!(matches!(
             with_local_control(
                 &owner,
+                "workspace-a",
+                "queue-remove",
+                "remove",
+                "message-1",
+                || {
+                    ran = true;
+                },
+            ),
+            Err(crate::command_approval::LocalControlError::AwaitingOperator)
+        ));
+        assert!(!ran);
+        let grant = owner.confirm_operator("remove", "message-1").unwrap();
+        assert!(
+            with_operator_grant(
+                &owner,
+                grant,
                 "workspace-a",
                 "queue-remove",
                 "remove",
@@ -770,6 +845,23 @@ mod tests {
             .is_ok()
         );
         assert!(ran);
+        let foreign = stranger.confirm_operator("remove", "message-1").unwrap();
+        let mut foreign_ran = false;
+        assert!(matches!(
+            with_operator_grant(
+                &owner,
+                foreign,
+                "workspace-a",
+                "queue-remove",
+                "remove",
+                "message-1",
+                || {
+                    foreign_ran = true;
+                },
+            ),
+            Err(crate::command_approval::LocalControlError::Rejected)
+        ));
+        assert!(!foreign_ran);
         let mut empty_ran = false;
         assert!(
             with_local_control(&owner, " ", "queue-remove", "remove", "message-1", || {

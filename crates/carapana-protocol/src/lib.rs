@@ -280,6 +280,13 @@ pub enum DaemonRequest {
     InstallChatGptCatalog {
         models: Vec<String>,
     },
+    /// Record one operator step on this connection. This is not a click, carries no message
+    /// text, and does not by itself mutate a session. A later mutation on the same connection
+    /// may consume it. Another connection cannot.
+    RecordOperatorStep {
+        action: String,
+        subject: String,
+    },
     Attach {
         session_id: String,
     },
@@ -328,6 +335,7 @@ impl fmt::Debug for DaemonRequest {
             Self::RevokeProviderShare { .. } => "RevokeProviderShare",
             Self::AssessQueuedTurn { .. } => "AssessQueuedTurn",
             Self::InstallChatGptCatalog { .. } => "InstallChatGptCatalog",
+            Self::RecordOperatorStep { .. } => "RecordOperatorStep",
             Self::Attach { .. } => "Attach",
             Self::EventsAfter { .. } => "EventsAfter",
             Self::EventsAfterWithQueueChanges { .. } => "EventsAfterWithQueueChanges",
@@ -691,6 +699,8 @@ pub enum DaemonResponse {
     ChatGptCatalogInstalled {
         model_count: u64,
     },
+    /// The connection recorded an operator step. Nothing was mutated.
+    OperatorStepRecorded,
     Events {
         batch: Box<SessionEventBatch>,
     },

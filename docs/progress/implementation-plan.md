@@ -3,7 +3,7 @@
 - **ID:** implementation-plan.
 - **Responsável:** agente que retomar esta tarefa neste checkout; operador para validação manual
   do Mac. ID de sessão do agente não foi persistido neste arquivo.
-- **Atualizado:** 2026-12-09, revisão 27.
+- **Atualizado:** 2026-12-30, revisão 29.
 - **Estado:** parcial; não está concluído nem inteiramente bloqueado.
 - **Checkout de referência:** `feat/delivery-2-local-ipc`, base de código `9cb6fdd`;
   árvore limpa na retomada. CI `40297447356` foi registrado como aprovado para esta base.
@@ -2650,14 +2650,34 @@ verify-rust` completo não foi reexecutado depois dessas três correções.
   `should_block_removal_after_real_terminal_resize`, com a suíte PTY em 12 s. A mesma suíte,
   sozinha, ficou 18/18 em 2,83 s. O harness não foi afrouxado. O teste do clique segue ignorado
   e vermelho de propósito. Esta fatia entra no commit do classificador e continua parcial.
-- **Próxima ação:** o teste
-  `gate_2_mutation_without_operator_click_must_not_run` segue ignorado e vermelho de propósito.
-  Manter a saída sem marcador fora de UI, log, artefato e provider. A ausência de marcador não
-  torna a saída segura. O clique real e o peer do mesmo UID continuam sem prova. Manter tool
-  call como dado. Manter este arquivo porque o plano amplo continua parcial.
+- **Passo de operador separado da conexão, 2026-12-10, sem commit:** `with_local_control` abre
+  o pedido e não executa o efeito. O efeito roda só com `OperatorGrant`, gravado por
+  `confirm_operator` e consumido uma vez. Um frame de mutação sozinho na conexão responde o
+  código de recusa e não altera a sessão. O cliente oficial manda `RecordOperatorStep` e a
+  mutação na mesma conexão; isso não é clique. Outra conexão não usa o grant. Um peer do mesmo
+  UID ainda grava o próprio passo e executa a própria mutação. O teste
+  `gate_2_mutation_without_operator_click_must_not_run` deixou de ser ignorado e cobre só a
+  ausência do passo, não um clique humano. Com `TMPDIR=/var/tmp`, passaram o teste do gate, o
+  teste da conexão, `a_foreign_desk_cannot_decide_a_local_control_request`, a suíte `lib` do
+  daemon (102; 1 ignorado de propósito) e
+  `should_create_a_paused_session_and_queue_stdin_without_starting_or_echoing_work`. Clippy
+  `-D warnings` passou nos crates tocados. `make verify-rust` não rodou. Nada foi enviado.
+- **Validação da fatia, 2026-12-30:** o `make verify-rust` mostrou que o passo quebrava testes da
+  TUI e da CLI cujos servidores falsos usavam o protocolo anterior. Eles agora exigem
+  `RecordOperatorStep` antes de cada mutação; leituras não registram passo. A revisão também
+  achou um defeito: `ipc::request` aceitava um sucesso de mutação como resposta ao passo, sem ter
+  enviado a mutação. Agora só `OperatorStepRecorded` continua, `Error` é devolvido e qualquer
+  outra resposta é `InvalidFrame`; o teste
+  `mutation_success_in_reply_to_the_operator_step_is_not_accepted` cobre o caso. O gate web não
+  foi reexecutado, porque nada em web mudou. O clique humano continua sem prova.
+- **Próxima ação:** o clique humano continua sem prova. O peer do mesmo UID continua com a
+  própria mesa. Manter a saída sem marcador fora de UI, log, artefato e provider. A ausência de
+  marcador não torna a saída segura. Manter tool call como dado. A prova de término da execução
+  continua antes do caminho de comando. Manter este arquivo porque o plano amplo continua parcial.
 - **Direcionamento 2026-12-08:** a próxima fatia é a "primeira tarefa real ponta a ponta", na
-  ordem do diagnóstico: gate 1 (classificador de conteúdo) → gate 2 (clique real; o teste
-  `gate_2_mutation_without_operator_click_must_not_run` é vermelho hoje) → desenho da prova de
+  ordem do diagnóstico: gate 1 (classificador de conteúdo) → gate 2 (clique real; em 2026-12-08 o
+  teste `gate_2_mutation_without_operator_click_must_not_run` era vermelho e ignorado; em
+  2026-12-10 ele deixou de ser ignorado e ainda não prova clique) → desenho da prova de
   término do gate 4 → loop de tools (gate 3). Nada disso autoriza execução, provider real, tool
   real, commit ou push.
 

@@ -317,9 +317,14 @@ fn operator_effect<T>(
     subject: &str,
     effect: impl FnOnce() -> T,
 ) -> Result<T, Box<dyn Error>> {
-    carapana_core::command_approval::with_local_control(
-        operator, workspace, task, action, subject, effect,
-    )
+    match operator.confirm_operator(action, subject) {
+        Ok(grant) => carapana_core::command_approval::with_operator_grant(
+            operator, grant, workspace, task, action, subject, effect,
+        ),
+        Err(_) => carapana_core::command_approval::with_local_control(
+            operator, workspace, task, action, subject, effect,
+        ),
+    }
     .map_err(|_| "local control rejected this confirmation; nothing was sent".into())
 }
 

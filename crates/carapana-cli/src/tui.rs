@@ -580,8 +580,9 @@ impl App {
         }
     }
 
-    /// Run `effect` while this TUI's approval request is still alive.
-    /// Empty scope still runs the effect. A rejected desk does not. Nothing is serialized.
+    /// Record an operator step, then run `effect` while that approval is alive.
+    /// Empty scope still runs the effect. The recorded step is not a click.
+    /// Nothing is serialized.
     fn with_operator<T>(
         &mut self,
         workspace: &str,
@@ -591,14 +592,25 @@ impl App {
         effect: impl FnOnce(&mut Self) -> T,
     ) -> Result<T, carapana_core::command_approval::LocalControlError> {
         let operator = self.operator.clone();
-        carapana_core::command_approval::with_local_control(
-            &operator,
-            workspace,
-            task,
-            action,
-            subject,
-            || effect(self),
-        )
+        match operator.confirm_operator(action, subject) {
+            Ok(grant) => carapana_core::command_approval::with_operator_grant(
+                &operator,
+                grant,
+                workspace,
+                task,
+                action,
+                subject,
+                || effect(self),
+            ),
+            Err(_) => carapana_core::command_approval::with_local_control(
+                &operator,
+                workspace,
+                task,
+                action,
+                subject,
+                || effect(self),
+            ),
+        }
     }
 
     fn refresh(&mut self) {
@@ -5555,6 +5567,59 @@ mod tests {
         }
     }
 
+    fn read_raw_frame(stream: &mut std::os::unix::net::UnixStream) -> Vec<u8> {
+        use std::io::Read;
+        let mut header = [0; 4];
+        stream.read_exact(&mut header).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(header) as usize];
+        stream.read_exact(&mut body).unwrap();
+        body
+    }
+
+    fn write_raw_frame(stream: &mut std::os::unix::net::UnixStream, body: &[u8]) {
+        use std::io::Write;
+        stream
+            .write_all(&(body.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(body).unwrap();
+    }
+
+    fn assert_operator_step(body: &[u8]) {
+        let step: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+            serde_json::from_slice(body).unwrap();
+        assert!(matches!(
+            step.payload,
+            carapana_protocol::DaemonRequest::RecordOperatorStep { .. }
+        ));
+    }
+
+    /// Fake daemon side of the step that must precede every mutation on a connection.
+    fn answer_operator_step(stream: &mut std::os::unix::net::UnixStream) {
+        assert_operator_step(&read_raw_frame(stream));
+        let recorded = carapana_protocol::Envelope::new(
+            carapana_protocol::DaemonResponse::OperatorStepRecorded,
+        );
+        write_raw_frame(stream, &serde_json::to_vec(&recorded).unwrap());
+    }
+
+    /// Pass the step through to a real daemon and require it to be recorded there.
+    fn forward_operator_step(
+        client: &mut std::os::unix::net::UnixStream,
+        upstream: &mut std::os::unix::net::UnixStream,
+    ) {
+        let step = read_raw_frame(client);
+        assert_operator_step(&step);
+        write_raw_frame(upstream, &step);
+        let response = read_raw_frame(upstream);
+        let recorded: carapana_protocol::Envelope<carapana_protocol::DaemonResponse> =
+            serde_json::from_slice(&response).unwrap();
+        assert!(matches!(
+            recorded.payload,
+            carapana_protocol::DaemonResponse::OperatorStepRecorded
+        ));
+        write_raw_frame(client, &response);
+    }
+
     #[test]
     fn paged_move_lost_response_preserves_inspection_and_blocks_retry() {
         use std::io::Read;
@@ -5564,6 +5629,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let worker = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut data = vec![0; u32::from_be_bytes(header) as usize];
@@ -5628,6 +5694,7 @@ mod tests {
         let upstream = daemon_socket.clone();
         let proxy = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut data = vec![0; u32::from_be_bytes(header) as usize];
@@ -5714,6 +5781,7 @@ mod tests {
         let upstream = daemon_socket.clone();
         let proxy = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut data = vec![0; u32::from_be_bytes(header) as usize];
@@ -5814,6 +5882,7 @@ mod tests {
         let upstream = daemon_socket.clone();
         let proxy = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut data = vec![0; u32::from_be_bytes(header) as usize];
@@ -6095,6 +6164,7 @@ mod tests {
         let upstream = daemon_socket.clone();
         let proxy = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut data = vec![0; u32::from_be_bytes(header) as usize];
@@ -8035,6 +8105,7 @@ mod tests {
             let db_path = database.clone();
             let fake = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -8175,6 +8246,7 @@ mod tests {
             let db_path = database.clone();
             let fake = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -8324,6 +8396,7 @@ mod tests {
             let db_path = database.clone();
             let fake = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -8457,6 +8530,7 @@ mod tests {
             let db_path = database.clone();
             let fake = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -8655,6 +8729,7 @@ mod tests {
         let db_path = database.clone();
         let fake = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -8766,6 +8841,7 @@ mod tests {
         let db_path = database.clone();
         let fake = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -8960,6 +9036,7 @@ mod tests {
             let listener = UnixListener::bind(&socket).unwrap();
             let server = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -9050,6 +9127,7 @@ mod tests {
             let forwarder = thread::spawn(move || {
                 let (mut client, _) = proxy.accept().unwrap();
                 let mut upstream = UnixStream::connect(upstream_path).unwrap();
+                forward_operator_step(&mut client, &mut upstream);
                 let mut header = [0; 4];
                 client.read_exact(&mut header).unwrap();
                 let mut request = vec![0; u32::from_be_bytes(header) as usize];
@@ -9192,6 +9270,7 @@ mod tests {
             let forwarder = thread::spawn(move || {
                 let (mut client, _) = proxy.accept().unwrap();
                 let mut upstream = UnixStream::connect(upstream_path).unwrap();
+                forward_operator_step(&mut client, &mut upstream);
                 let mut header = [0; 4];
                 client.read_exact(&mut header).unwrap();
                 let mut request = vec![0; u32::from_be_bytes(header) as usize];
@@ -9307,6 +9386,7 @@ mod tests {
                 let listener = UnixListener::bind(&socket).unwrap();
                 let server = thread::spawn(move || {
                     let (mut stream, _) = listener.accept().unwrap();
+                    answer_operator_step(&mut stream);
                     let mut header = [0; 4];
                     stream.read_exact(&mut header).unwrap();
                     let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -9414,6 +9494,7 @@ mod tests {
             let old = snapshot.clone();
             let server = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -9879,6 +9960,7 @@ mod tests {
                 let listener = UnixListener::bind(&socket).unwrap();
                 let server = thread::spawn(move || {
                     let (mut stream, _) = listener.accept().unwrap();
+                    answer_operator_step(&mut stream);
                     let mut header = [0; 4];
                     stream.read_exact(&mut header).unwrap();
                     let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -9968,6 +10050,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = thread::spawn(move || {
             let (mut first, _) = listener.accept().unwrap();
+            answer_operator_step(&mut first);
             let mut header = [0; 4];
             first.read_exact(&mut header).unwrap();
             let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -10025,6 +10108,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = thread::spawn(move || {
             let (mut first, _) = listener.accept().unwrap();
+            answer_operator_step(&mut first);
             let mut header = [0; 4];
             first.read_exact(&mut header).unwrap();
             let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -10088,6 +10172,9 @@ mod tests {
                 let count = if scenario == "attention" { 3 } else { 1 };
                 for index in 0..count {
                     let (mut stream, _) = listener.accept().unwrap();
+                    if matches!(scenario, "ack" | "resume") {
+                        answer_operator_step(&mut stream);
+                    }
                     let mut header = [0; 4];
                     stream.read_exact(&mut header).unwrap();
                     let mut body = vec![0; u32::from_be_bytes(header) as usize];

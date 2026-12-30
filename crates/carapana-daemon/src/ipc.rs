@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use carapana_core::command_approval::{LocalControlError, LocalOperatorDesk, with_local_control};
+use carapana_core::command_approval::{
+    LocalControlError, LocalOperatorDesk, OperatorGrant, with_local_control, with_operator_grant,
+};
 use carapana_protocol::{
     DaemonErrorCode, DaemonRequest, DaemonResponse, Envelope, SessionSnapshot,
 };
@@ -419,6 +421,16 @@ struct OwnedLocalControl {
 
 /// Copy the mutation scope so the request itself can move into the effect.
 /// Message text is not copied.
+fn operator_step_applies(scope: Option<&OwnedLocalControl>) -> bool {
+    let Some(scope) = scope else {
+        return false;
+    };
+    !scope.action.is_empty()
+        && !scope.subject.trim().is_empty()
+        && !scope.workspace.trim().is_empty()
+        && !scope.task.is_empty()
+}
+
 fn owned_local_control(request: &DaemonRequest) -> Option<OwnedLocalControl> {
     let scope = local_control_scope(request)?;
     Some(OwnedLocalControl {
@@ -461,8 +473,9 @@ pub(crate) fn request_requires_local_control(request: &DaemonRequest) -> bool {
     local_control_scope(request).is_some()
 }
 
-/// Same window as an accepted connection: mint a desk and run the mutation inside it.
-/// This does not prove a click. Another connection still mints its own desk.
+/// In-process test seam. It records an operator step and then runs the mutation.
+/// A socket accept does not do this. The recorded step is not a click, and another
+/// same-user peer still has its own desk.
 #[cfg(test)]
 pub(crate) fn handle_under_local_desk(
     runtime: &mut crate::DaemonRuntime,
@@ -470,7 +483,15 @@ pub(crate) fn handle_under_local_desk(
 ) -> Envelope<DaemonResponse> {
     let operator = LocalOperatorDesk::mint();
     let scope = owned_local_control(&request.payload);
-    apply_with_local_control(&operator, scope, || runtime.handle(request))
+    let grant = scope
+        .as_ref()
+        .and_then(|scope| operator.confirm_operator(scope.action, &scope.subject).ok());
+    match grant {
+        Some(grant) => {
+            apply_with_operator_grant(&operator, grant, scope, || runtime.handle(request))
+        }
+        None => apply_with_local_control(&operator, scope, || runtime.handle(request)),
+    }
 }
 
 /// Run `effect` while this desk still holds the approval request.
@@ -495,7 +516,38 @@ fn apply_with_local_control(
         effect,
     ) {
         Ok(response) => response,
-        Err(LocalControlError::Rejected) => Envelope::new(DaemonResponse::Error { code }),
+        Err(LocalControlError::Rejected | LocalControlError::AwaitingOperator) => {
+            Envelope::new(DaemonResponse::Error { code })
+        }
+    }
+}
+
+/// Run `effect` only when `grant` was recorded by this desk for the same action and subject.
+/// A missing or mismatched grant does not run the effect. The grant is not a click.
+fn apply_with_operator_grant(
+    desk: &LocalOperatorDesk,
+    grant: OperatorGrant,
+    scope: Option<OwnedLocalControl>,
+    effect: impl FnOnce() -> Envelope<DaemonResponse>,
+) -> Envelope<DaemonResponse> {
+    let _guard = LocalControlGuard::enter();
+    let Some(scope) = scope else {
+        return effect();
+    };
+    let code = scope.code;
+    match with_operator_grant(
+        desk,
+        grant,
+        &scope.workspace,
+        scope.task,
+        scope.action,
+        &scope.subject,
+        effect,
+    ) {
+        Ok(response) => response,
+        Err(LocalControlError::Rejected | LocalControlError::AwaitingOperator) => {
+            Envelope::new(DaemonResponse::Error { code })
+        }
     }
 }
 
@@ -549,8 +601,39 @@ pub fn request(
     verify_peer(&stream)?;
     stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
+    if let Some(step_payload) = recorded_operator_step(&request.payload) {
+        let step = Envelope::new(step_payload);
+        check_request_content(&step)?;
+        write_json_frame(&mut stream, &step)?;
+        let recorded = read_checked_response(&mut stream)?;
+        // Nothing was mutated yet, so only the recorded step may continue. A success for the
+        // mutation here would report an effect that was never requested.
+        match recorded.payload {
+            DaemonResponse::OperatorStepRecorded => {}
+            DaemonResponse::Error { .. } => return Ok(recorded),
+            _ => return Err(IpcError::InvalidFrame),
+        }
+    }
     write_json_frame(&mut stream, &request)?;
     read_checked_response(&mut stream)
+}
+
+fn recorded_operator_step(request: &DaemonRequest) -> Option<DaemonRequest> {
+    let scope = local_control_scope(request)?;
+    let owned = OwnedLocalControl {
+        workspace: scope.workspace.to_owned(),
+        task: scope.task,
+        action: scope.action,
+        subject: scope.subject.to_owned(),
+        code: rejection_code(request),
+    };
+    if !operator_step_applies(Some(&owned)) {
+        return None;
+    }
+    Some(DaemonRequest::RecordOperatorStep {
+        action: owned.action.to_owned(),
+        subject: owned.subject,
+    })
 }
 
 /// A completed item is returned only after all fragments are validated and decoded.
@@ -981,6 +1064,9 @@ struct ClientConnection {
     write_started: Option<Instant>,
     /// Minted when this verified local peer is accepted. Never decoded from a frame.
     operator: LocalOperatorDesk,
+    /// Set only by `RecordOperatorStep` on this connection. A frame cannot rebuild it.
+    /// Holding one is not a click.
+    pending_grant: Option<OperatorGrant>,
 }
 
 impl ClientConnection {
@@ -1001,6 +1087,7 @@ impl ClientConnection {
             frame_started: Some(Instant::now()),
             write_started: None,
             operator: LocalOperatorDesk::mint(),
+            pending_grant: None,
         }
     }
 
@@ -1104,9 +1191,38 @@ impl ClientConnection {
         runtime: &mut crate::DaemonRuntime,
         request: Envelope<DaemonRequest>,
     ) -> Envelope<DaemonResponse> {
+        if let DaemonRequest::RecordOperatorStep { action, subject } = request.payload {
+            return self.record_operator_step(action, subject);
+        }
         let operator = self.operator.clone();
         let scope = owned_local_control(&request.payload);
+        let grant = if operator_step_applies(scope.as_ref()) {
+            self.pending_grant.take()
+        } else {
+            None
+        };
+        if let Some(grant) = grant {
+            return apply_with_operator_grant(&operator, grant, scope, || {
+                self.dispatch_request(runtime, request)
+            });
+        }
         apply_with_local_control(&operator, scope, || self.dispatch_request(runtime, request))
+    }
+
+    fn record_operator_step(
+        &mut self,
+        action: String,
+        subject: String,
+    ) -> Envelope<DaemonResponse> {
+        match self.operator.confirm_operator(&action, &subject) {
+            Ok(grant) => {
+                self.pending_grant = Some(grant);
+                Envelope::new(DaemonResponse::OperatorStepRecorded)
+            }
+            Err(_) => Envelope::new(DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+            }),
+        }
     }
 
     fn dispatch_request(
@@ -1274,7 +1390,8 @@ impl ClientConnection {
                 | DaemonRequest::ConfirmProviderShare { .. }
                 | DaemonRequest::RevokeProviderShare { .. }
                 | DaemonRequest::AssessQueuedTurn { .. }
-                | DaemonRequest::InstallChatGptCatalog { .. }),
+                | DaemonRequest::InstallChatGptCatalog { .. }
+                | DaemonRequest::RecordOperatorStep { .. }),
             ) => runtime.handle(Envelope::new(request)),
         }
     }
@@ -1440,7 +1557,7 @@ mod tests {
                 })
             },
         );
-        assert!(ran);
+        assert!(!ran);
         assert!(matches!(
             allowed.payload,
             DaemonResponse::Error {
@@ -1466,18 +1583,10 @@ mod tests {
         assert!(empty_ran);
     }
 
-    /// Gate 2 acceptance, red on purpose. An accepted IPC connection mints an
-    /// operator desk, but a connection is not a click: a mutation must not run
-    /// until the local operator approves it. Today `apply_with_local_control`
-    /// approves with that same desk, so this test fails.
-    ///
-    /// Run it with:
-    /// `cargo test -p carapana-daemon gate_2_mutation_without_operator_click -- --ignored`
-    ///
-    /// Remove the `#[ignore]` only when the real operator step lands; the test
-    /// is the gate, not a regression to delete.
+    /// A connection desk alone does not run a mutation. Recording a grant is a
+    /// separate call, and this test does not make it. A grant is not a click:
+    /// the same-user peer can still record one on its own connection.
     #[test]
-    #[ignore = "gate 2 red: connection desk auto-approves today"]
     fn gate_2_mutation_without_operator_click_must_not_run() {
         let removal = DaemonRequest::RemoveQueuedMessage {
             session_id: "session-1".into(),
@@ -1503,6 +1612,99 @@ mod tests {
                 code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
             }
         ));
+    }
+
+    #[test]
+    fn connection_runs_a_mutation_only_after_a_recorded_step_on_that_connection() {
+        let directory = PrivateDir::new();
+        let mut runtime = DaemonRuntime::open(directory.0.join("sessions.sqlite3"), 10).unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        let mut connection = super::ClientConnection::new(server);
+        let removal = || {
+            Envelope::new(DaemonRequest::RemoveQueuedMessage {
+                session_id: "session-1".into(),
+                message_id: "message-1".into(),
+                expected_sequence: 1,
+            })
+        };
+        let refused = connection.handle_request(&mut runtime, removal());
+        assert!(matches!(
+            refused.payload,
+            DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+        let recorded = connection.handle_request(
+            &mut runtime,
+            Envelope::new(DaemonRequest::RecordOperatorStep {
+                action: "remove".into(),
+                subject: "message-1".into(),
+            }),
+        );
+        assert!(matches!(
+            recorded.payload,
+            DaemonResponse::OperatorStepRecorded
+        ));
+        let ran = connection.handle_request(&mut runtime, removal());
+        assert!(matches!(
+            ran.payload,
+            DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::SessionNotFound,
+            }
+        ));
+        let spent = connection.handle_request(&mut runtime, removal());
+        assert!(matches!(
+            spent.payload,
+            DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+        let (other_server, _other_peer) = UnixStream::pair().unwrap();
+        let mut other = super::ClientConnection::new(other_server);
+        let _ = other.handle_request(
+            &mut runtime,
+            Envelope::new(DaemonRequest::RecordOperatorStep {
+                action: "remove".into(),
+                subject: "message-1".into(),
+            }),
+        );
+        let not_this_connection = connection.handle_request(&mut runtime, removal());
+        assert!(matches!(
+            not_this_connection.payload,
+            DaemonResponse::Error {
+                code: carapana_protocol::DaemonErrorCode::InvalidQueuedMessage,
+            }
+        ));
+    }
+
+    #[test]
+    fn mutation_success_in_reply_to_the_operator_step_is_not_accepted() {
+        let directory = PrivateDir::new();
+        let socket = directory.0.join("daemon.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let step: Envelope<DaemonRequest> = super::read_json_frame(&mut stream).unwrap();
+            assert!(matches!(
+                step.payload,
+                DaemonRequest::RecordOperatorStep { .. }
+            ));
+            let premature = Envelope::new(DaemonResponse::QueueRemoval {
+                result: carapana_protocol::QueueRemovalResult::Removed { event_sequence: 2 },
+            });
+            super::write_json_frame(&mut stream, &premature).unwrap();
+            assert!(super::read_json_frame::<_, Envelope<DaemonRequest>>(&mut stream).is_err());
+        });
+        let result = super::request(
+            &socket,
+            Envelope::new(DaemonRequest::RemoveQueuedMessage {
+                session_id: "session-1".into(),
+                message_id: "message-1".into(),
+                expected_sequence: 1,
+            }),
+        );
+        assert!(matches!(result, Err(super::IpcError::InvalidFrame)));
+        peer.join().unwrap();
     }
 
     #[test]

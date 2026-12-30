@@ -157,6 +157,9 @@ impl DaemonRuntime {
             });
         }
         let response = match request.payload {
+            DaemonRequest::RecordOperatorStep { .. } => DaemonResponse::Error {
+                code: DaemonErrorCode::UnauthenticatedOrigin,
+            },
             DaemonRequest::QueueTimeline {
                 session_id,
                 after_sequence,

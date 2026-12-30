@@ -16,6 +16,27 @@ use std::{
 #[cfg(not(target_os = "macos"))]
 use std::os::unix::ffi::OsStringExt;
 
+/// Fake daemon side of the step that must precede every mutation on a connection.
+fn answer_operator_step(stream: &mut std::os::unix::net::UnixStream) {
+    let mut header = [0; 4];
+    stream.read_exact(&mut header).unwrap();
+    let mut body = vec![0; u32::from_be_bytes(header) as usize];
+    stream.read_exact(&mut body).unwrap();
+    let step: carapana_protocol::Envelope<carapana_protocol::DaemonRequest> =
+        serde_json::from_slice(&body).unwrap();
+    assert!(matches!(
+        step.payload,
+        carapana_protocol::DaemonRequest::RecordOperatorStep { .. }
+    ));
+    let recorded =
+        carapana_protocol::Envelope::new(carapana_protocol::DaemonResponse::OperatorStepRecorded);
+    let frame = serde_json::to_vec(&recorded).unwrap();
+    stream
+        .write_all(&(frame.len() as u32).to_be_bytes())
+        .unwrap();
+    stream.write_all(&frame).unwrap();
+}
+
 struct DaemonGuard(std::process::Child);
 
 impl std::ops::Deref for DaemonGuard {
@@ -652,6 +673,7 @@ fn hibernate_and_wake_reject_wrong_target_and_lost_response() {
             let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
             let server = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -726,6 +748,10 @@ fn recovery_rejects_success_for_a_different_target() {
             let count = if scenario == "resume" { 2 } else { 1 };
             for index in 0..count {
                 let (mut stream, _) = listener.accept().unwrap();
+                // The workspace review that precedes a resume is a read and records no step.
+                if scenario == "ack" || index == 1 {
+                    answer_operator_step(&mut stream);
+                }
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -798,6 +824,10 @@ fn recovery_ipc_failures_do_not_echo_or_retry() {
             let requests = if scenario == "resume" { 2 } else { 1 };
             for index in 0..requests {
                 let (mut stream, _) = listener.accept().unwrap();
+                // The workspace review that precedes a resume is a read and records no step.
+                if scenario == "ack" || index == 1 {
+                    answer_operator_step(&mut stream);
+                }
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -922,6 +952,7 @@ fn create_uncertain_response_requires_inspection_without_retry() {
         let db_path = database.clone();
         let worker = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -1032,6 +1063,7 @@ fn enqueue_uncertain_response_reports_inspection_and_does_not_retry() {
         let db_path = database.clone();
         let worker = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut frame = vec![0; u32::from_be_bytes(header) as usize];
@@ -1138,6 +1170,7 @@ fn queue_mutation_lost_response_reports_uncertain_and_does_not_retry() {
         let db_path = database.clone();
         let worker = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            answer_operator_step(&mut stream);
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
             let mut frame = vec![0; u32::from_be_bytes(header) as usize];
@@ -2126,6 +2159,7 @@ fn queue_commands_reject_success_with_invalid_sequence() {
             let listener = UnixListener::bind(data_directory.join("daemon.sock")).unwrap();
             let worker = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
+                answer_operator_step(&mut stream);
                 let mut header = [0; 4];
                 stream.read_exact(&mut header).unwrap();
                 let mut body = vec![0; u32::from_be_bytes(header) as usize];
@@ -2240,6 +2274,7 @@ fn queue_edit_typed_error_after_commit_preserves_draft_and_reports_uncertainty()
     let db_path = database.clone();
     let worker = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
+        answer_operator_step(&mut stream);
         let mut header = [0; 4];
         stream.read_exact(&mut header).unwrap();
         let mut frame = vec![0; u32::from_be_bytes(header) as usize];
