@@ -1684,3 +1684,18 @@ reabrir; não antecipa o Delivery 10, não autoriza implementação e não alter
 - A tech lead só lê. Ela transforma o card em plano e critérios antes da execução, e depois de cada
   falha decide se vale outra tentativa ou se o operador precisa entrar. O pedido aprovado vale mais
   que o plano dela.
+
+## PD-70 — Elenco e agentes de entrada
+
+**Data:** 31 de dezembro de 2026
+
+**Status:** elenco aprovado pelo operador. Funcionam hoje os agentes citados na PD-69, Dona Zuzu e
+Pernilongo. Os outros entram na ordem da [proposta](proposals/coordenador-continuo.md#elenco).
+
+- Agente de entrada recebe uma ideia ou um relato e só propõe tarefas. Cada uma espera o ok do
+  operador, e resposta a cliente é rascunho que ninguém envia sozinho.
+- O texto recebido é dado não confiável. O agente lê uma cópia limpa do repositório, sem arquivos
+  fora do Git, e não executa nada. Texto com credencial em formato conhecido é recusado.
+- Card não leva dado pessoal. Isso é instrução ao agente, não garantia: o operador lê antes de aprovar.
+- Nem todo agente entra em todo card. Antes de aumentar os que conferem, a tech lead passa a
+  escalar só quem o card precisa.

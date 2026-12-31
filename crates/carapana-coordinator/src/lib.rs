@@ -5,6 +5,7 @@
 
 mod agent;
 mod git;
+mod intake;
 mod process;
 mod report;
 mod role;
@@ -14,6 +15,7 @@ mod store;
 pub use agent::{
     Agents, ClaudeExecutor, ExecutorOutcome, ExternalAgents, OpenCodeReviewer, Verdict,
 };
+pub use intake::{Intake, ask};
 pub use report::summary_markdown;
 pub use role::{Role, Stage, load_roles, restore_default_roles};
 pub use runner::{Coordinator, Limits, Step};

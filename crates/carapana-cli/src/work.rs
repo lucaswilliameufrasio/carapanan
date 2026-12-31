@@ -1,6 +1,6 @@
 use carapana_coordinator::{
     ClaudeExecutor, Coordinator, ExternalAgents, Limits, NewTask, OpenCodeReviewer, Step, Store,
-    Task, TaskState, load_roles, restore_default_roles, summary_markdown,
+    Task, TaskState, ask, load_roles, restore_default_roles, summary_markdown,
 };
 use carapana_storage::user_data_directory;
 use clap::{Args, Subcommand};
@@ -22,6 +22,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) enum WorkCommands {
     /// Propose a task. Nothing runs until you approve it.
     Add(Box<AddTask>),
+    /// Give an idea or a report to an intake agent, which proposes tasks. Nothing starts.
+    Ask(AskAgent),
     /// Accept a proposed task so an agent may start it.
     Approve { id: i64 },
     /// List tasks and what each one is waiting for.
@@ -92,6 +94,20 @@ pub(crate) struct AddTask {
 }
 
 #[derive(Args)]
+pub(crate) struct AskAgent {
+    /// The agent's document name without `.md`, such as `dona-zuzu`.
+    agent: String,
+    /// The idea or report. Use `--file` for a long one.
+    #[arg(required_unless_present = "file", conflicts_with = "file")]
+    message: Option<String>,
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+    /// Task whose repository, setup and checks the new ones copy.
+    #[arg(long, value_name = "ID")]
+    like: i64,
+}
+
+#[derive(Args)]
 pub(crate) struct RunTasks {
     /// Keep running and wait for new approved tasks.
     #[arg(long)]
@@ -134,6 +150,37 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
             let id = open()?.add(&spec, now_ms()?)?;
             println!("Task {id} proposed. Approve it with `carapanan work approve {id}`.");
         }
+        WorkCommands::Ask(options) => {
+            let roles = load_roles(&data.join("agents"))?;
+            let role = roles
+                .iter()
+                .find(|role| role.id == options.agent)
+                .ok_or("no such agent; see `carapanan work agents`")?;
+            let message = match (options.message, options.file) {
+                (Some(message), _) => message,
+                (None, Some(path)) => fs::read_to_string(path)?,
+                (None, None) => return Err("give a message or `--file`".into()),
+            };
+            let claude = ClaudeExecutor {
+                program: "claude".into(),
+                timeout: Duration::from_secs(15 * 60),
+                allowed_domains: vec![],
+            };
+            let stop = stop_on_signal()?;
+            let mut store = open()?;
+            let like = store.get(options.like)?.spec;
+            let intake = ask(&claude, &mut store, &data, role, &message, &like, &stop)?;
+            println!("{}: {}", role.name, intake.answer);
+            if let Some(reply) = intake.reply {
+                println!("\nDraft reply, not sent:\n\n{reply}");
+            }
+            for id in intake.tasks {
+                println!();
+                print_line(&store.get(id)?);
+                println!("Read it with `carapanan work show {id}` before approving.");
+            }
+            println!("\nEvidence: {}", intake.evidence.display());
+        }
         WorkCommands::Approve { id } => {
             open()?.transition(
                 id,
@@ -153,6 +200,7 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
             let task = open()?.get(id)?;
             print_line(&task);
             println!("Source: {} {}", task.spec.source, task.spec.external_key);
+            println!("\n{}\n", task.spec.request.trim());
             println!("Attempts: {}", task.attempts);
             for (name, value) in [
                 ("Branch", task.branch.clone()),
@@ -280,9 +328,7 @@ fn run_tasks(options: RunTasks, data: &std::path::Path) -> Result<(), Box<dyn Er
         waiting: options.max_waiting,
         ..Limits::default()
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
-    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
+    let stop = stop_on_signal()?;
     let mut coordinator = Coordinator::open(data, &options.worktrees, agents, limits)?;
     let mut last = None;
     while !stop.load(Ordering::Acquire) {
@@ -313,6 +359,13 @@ fn run_tasks(options: RunTasks, data: &std::path::Path) -> Result<(), Box<dyn Er
         }
     }
     Ok(())
+}
+
+fn stop_on_signal() -> Result<Arc<AtomicBool>, Box<dyn Error>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
+    Ok(stop)
 }
 
 fn describe(step: &Step) -> String {

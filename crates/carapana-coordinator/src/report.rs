@@ -107,6 +107,7 @@ pub(crate) fn delivery_markdown(delivery: &Delivery<'_>) -> String {
 
 fn kind(stage: Stage) -> &'static str {
     match stage {
+        Stage::Intake => "entrada",
         Stage::Lead => "plano",
         Stage::Build => "execução",
         Stage::Review => "revisão",

@@ -181,20 +181,29 @@ o contrário.
 2. Onde guardar vídeos e por quanto tempo.
 3. Quem do time terá leitura e de quais projetos.
 
-## Próximos agentes
+## Elenco
 
-Muriçoca, Mutuca, Maruim e Antenor já existem. Os outros são sugestões, inspiradas no fluxo que a poteto descreve,
-e só entram quando houver trabalho para eles:
+| Fase      | Agente      | Papel                                                     | Situação                      |
+| --------- | ----------- | --------------------------------------------------------- | ----------------------------- |
+| Decidir   | Dona Zuzu   | Product owner: transforma ideia em card                   | funciona                      |
+| Decidir   | Pernilongo  | Suporte: junta relatos, acha a causa, rascunha a resposta | funciona, com relatos colados |
+| Decidir   | Pium        | Pesquisa: testa a ideia antes de construir                | quarta leva                   |
+| Construir | Muriçoca    | Tech lead: planeja, acompanha e destrava                  | funciona                      |
+| Construir | Vaga-lume   | Design: jornada, textos e consistência das telas          | segunda leva                  |
+| Construir | Mutuca      | Executa                                                   | funciona                      |
+| Conferir  | Maruim      | Revisa o código                                           | funciona                      |
+| Conferir  | Antenor     | QA: usa o produto e guarda provas                         | funciona                      |
+| Conferir  | Mosquiteiro | Segurança: permissões, dados e dependências               | segunda leva                  |
+| Conferir  | Mucuim      | Desempenho: acha o que ficou lento                        | segunda leva                  |
+| Entregar  | Zumbido     | Comunicação: changelog, novidades e resumo para o time    | terceira leva                 |
+| Entregar  | Jacinta     | Release: junta as mudanças aprovadas e testa o lote       | depende do merge automático   |
+| Entregar  | Raquete     | Plantão: investiga erro em produção e abre o card         | depende do monitoramento      |
 
-| Nome       | Papel                                                       | Depende de                  |
-| ---------- | ----------------------------------------------------------- | --------------------------- |
-| Pernilongo | Triagem: junta repetidos e barra pedido sem prova           | leitura do tracker          |
-| Pium       | Pesquisa e testa a ideia antes de construir                 | uma etapa antes da execução |
-| Mucuim     | Coça até achar o que ficou lento                            | medição de base por projeto |
-| Jacinta    | Pousa: única que escreve na `main`, testando o lote inteiro | merge automático liberado   |
+A segunda leva entra junto com a escala por card, feita pela Muriçoca.
 
-Outras ideias a aproveitar: dois executores que não se veem na mesma tarefa, bugs plantados para
-ver se os testes percebem, e mudar um papel só depois de comparar o antigo e o novo às cegas.
+Outras ideias a aproveitar do fluxo que a poteto descreve: dois executores que não se veem na mesma
+tarefa, bugs plantados para ver se os testes percebem, e mudar um papel só depois de comparar o
+antigo e o novo às cegas.
 
 Recomendação, ainda sem decisão: não criar um agente CTO. Prioridade, produto, risco e merge ficam
 com o operador, e a tech lead leva a ele só o que precisa de decisão.

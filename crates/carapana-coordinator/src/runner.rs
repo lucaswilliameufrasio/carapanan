@@ -848,7 +848,7 @@ fn test_prompt(role: &Role, task: &Task, plan: Option<&str>, base: &str) -> Stri
     )
 }
 
-fn private_directory(path: &Path) -> Result<(), CoordinatorError> {
+pub(crate) fn private_directory(path: &Path) -> Result<(), CoordinatorError> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     Ok(())
 }

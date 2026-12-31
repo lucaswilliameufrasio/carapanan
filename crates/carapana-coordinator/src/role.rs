@@ -5,7 +5,9 @@ use std::{
     path::Path,
 };
 
-const DEFAULTS: [(&str, &str); 4] = [
+const DEFAULTS: [(&str, &str); 6] = [
+    ("dona-zuzu.md", include_str!("../agents/dona-zuzu.md")),
+    ("pernilongo.md", include_str!("../agents/pernilongo.md")),
     ("muricoca.md", include_str!("../agents/muricoca.md")),
     ("mutuca.md", include_str!("../agents/mutuca.md")),
     ("maruim.md", include_str!("../agents/maruim.md")),
@@ -14,6 +16,8 @@ const DEFAULTS: [(&str, &str); 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
+    /// Turns a message into proposed tasks, when asked. Runs on Claude Code and can only read.
+    Intake,
     /// Plans the task and follows it up. Runs on Claude Code and can only read.
     Lead,
     /// Writes the change. Runs on Claude Code.
@@ -27,6 +31,7 @@ pub enum Stage {
 impl Stage {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Intake => "intake",
             Self::Lead => "lead",
             Self::Build => "build",
             Self::Review => "review",
@@ -138,11 +143,12 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
             "model" => model = Some(value),
             "stage" => {
                 stage = Some(match value.as_str() {
+                    "intake" => Stage::Intake,
                     "lead" => Stage::Lead,
                     "build" => Stage::Build,
                     "review" => Stage::Review,
                     "test" => Stage::Test,
-                    _ => return Err("`stage` must be lead, build, review or test".into()),
+                    _ => return Err("`stage` must be intake, lead, build, review or test".into()),
                 });
             }
             // A typo would otherwise be ignored in silence.

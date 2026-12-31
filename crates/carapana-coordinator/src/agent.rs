@@ -3,6 +3,7 @@ use crate::{
     process::{self, Ending},
     role::Role,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
 
@@ -87,6 +88,8 @@ pub trait Agents {
 #[derive(Clone, Copy)]
 enum Access<'a> {
     Read,
+    /// Read, and answer with a `Proposal`.
+    Propose,
     Edit,
     /// Edit, and also leave files in this directory.
     Collect(&'a Path),
@@ -111,7 +114,7 @@ impl ClaudeExecutor {
         command
     }
 
-    fn ready(&self) -> Result<(), CoordinatorError> {
+    pub(crate) fn ready(&self) -> Result<(), CoordinatorError> {
         let output = self
             .command()
             .args(["auth", "status", "--json"])
@@ -177,6 +180,11 @@ impl ClaudeExecutor {
             Access::Read => {
                 command.args(["--tools", "Read,Grep,Glob"]);
             }
+            Access::Propose => {
+                command
+                    .args(["--tools", "Read,Grep,Glob", "--json-schema"])
+                    .arg(proposal_schema().to_string());
+            }
             Access::Edit => {}
             Access::Collect(artifacts) => {
                 command
@@ -198,6 +206,23 @@ impl ClaudeExecutor {
         Ok(read_claude_result(ending, &std::fs::read(&stdout)?))
     }
 
+    pub(crate) fn propose(
+        &self,
+        role: &Role,
+        prompt: &str,
+        source: &Path,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<Proposal, CoordinatorError> {
+        if let ExecutorOutcome::Unavailable(reason) =
+            self.execute(role, prompt, None, source, Access::Propose, evidence, stop)?
+        {
+            return Err(CoordinatorError::refused(reason));
+        }
+        let output = std::fs::read(evidence.join(format!("{}.json", role.id)))?;
+        read_proposal(&output)
+    }
+
     /// A run that ends in a verdict. Always a new session: it must not inherit the builder's
     /// reasoning.
     fn judge(
@@ -216,6 +241,50 @@ impl ClaudeExecutor {
             ExecutorOutcome::Unavailable(reason) => Verdict::Unavailable(reason),
         })
     }
+}
+
+/// What an intake agent answers. Its text is untrusted until the operator reads it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Proposal {
+    pub(crate) answer: String,
+    pub(crate) reply: Option<String>,
+    pub(crate) cards: Vec<Card>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Card {
+    pub(crate) title: String,
+    pub(crate) request: String,
+}
+
+fn proposal_schema() -> Value {
+    let text = json!({ "type": "string" });
+    json!({
+        "type": "object",
+        "properties": {
+            "answer": text,
+            "reply": text,
+            "cards": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                    "type": "object",
+                    "properties": { "title": text, "request": text },
+                    "required": ["title", "request"],
+                    "additionalProperties": false,
+                },
+            },
+        },
+        "required": ["answer", "reply", "cards"],
+        "additionalProperties": false,
+    })
+}
+
+fn read_proposal(output: &[u8]) -> Result<Proposal, CoordinatorError> {
+    let mut result: Value = serde_json::from_slice(output)?;
+    let mut proposal: Proposal = serde_json::from_value(result["structured_output"].take())?;
+    proposal.reply = proposal.reply.filter(|reply| !reply.trim().is_empty());
+    Ok(proposal)
 }
 
 fn read_claude_result(ending: Ending, output: &[u8]) -> ExecutorOutcome {
