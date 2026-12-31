@@ -180,3 +180,18 @@ o contrário.
 1. Quantas entregas aprovadas liberam o merge automático.
 2. Onde guardar vídeos e por quanto tempo.
 3. Quem do time terá leitura e de quais projetos.
+
+## Próximos agentes
+
+Os três primeiros já existem. Os outros são sugestões, inspiradas no fluxo que a poteto descreve,
+e só entram quando houver trabalho para eles:
+
+| Nome     | Papel                                                       | Depende de                  |
+| -------- | ----------------------------------------------------------- | --------------------------- |
+| Muriçoca | Zumbe na fila: junta repetidos e barra pedido sem prova     | leitura do tracker          |
+| Pium     | Pesquisa e testa a ideia antes de construir                 | uma etapa antes da execução |
+| Mucuim   | Coça até achar o que ficou lento                            | medição de base por projeto |
+| Jacinta  | Pousa: única que escreve na `main`, testando o lote inteiro | merge automático liberado   |
+
+Outras ideias a aproveitar: dois executores que não se veem na mesma tarefa, bugs plantados para
+ver se os testes percebem, e mudar um papel só depois de comparar o antigo e o novo às cegas.

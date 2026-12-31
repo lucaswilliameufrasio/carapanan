@@ -1,5 +1,6 @@
 use crate::{
     CoordinatorError,
+    role::{Role, Stage},
     store::{Task, TaskEvent, TaskState},
 };
 use std::{
@@ -15,12 +16,19 @@ pub(crate) struct CheckResult {
     pub(crate) log: PathBuf,
 }
 
+/// An approval and the reasons given for it.
+pub(crate) struct Judgement<'a> {
+    pub(crate) role: &'a Role,
+    pub(crate) text: String,
+}
+
 pub(crate) struct Delivery<'a> {
     pub(crate) task: &'a Task,
     pub(crate) head: &'a str,
     pub(crate) summary: &'a str,
     pub(crate) checks: &'a [CheckResult],
-    pub(crate) review: &'a str,
+    pub(crate) builder: &'a str,
+    pub(crate) judgements: &'a [Judgement<'a>],
     pub(crate) artifacts: Vec<String>,
 }
 
@@ -45,25 +53,70 @@ pub(crate) fn delivery_markdown(delivery: &Delivery<'_>) -> String {
     for check in delivery.checks {
         let _ = writeln!(text, "- `{}`: {}", check.script, check.ending);
     }
+    for judgement in delivery.judgements {
+        let _ = writeln!(
+            text,
+            "- {} ({}): aprovado",
+            judgement.role.name,
+            kind(judgement.role.stage)
+        );
+    }
     let _ = writeln!(
         text,
-        "- Revisão por outra família de modelo: aprovada\n- Tentativas: {}",
-        task.attempts
+        "- Execução: {}, {} tentativa(s)",
+        delivery.builder, task.attempts
     );
     if delivery.artifacts.is_empty() {
-        text.push_str("\nNenhum vídeo, print ou medição foi gerado pelas checagens.\n");
+        text.push_str("\nNenhum vídeo, print ou medição foi gerado.\n");
     } else {
-        text.push_str("\nArquivos gerados pelas checagens, guardados localmente:\n\n");
+        text.push_str("\nArquivos guardados localmente:\n\n");
         for name in &delivery.artifacts {
             let _ = writeln!(text, "- `{name}`");
         }
     }
-    let _ = write!(
-        text,
-        "\n## Revisão\n\n{}\n\n## Não validado\n\n\
-         Só o que aparece em Evidências foi executado. Produção não foi verificada.\n",
-        delivery.review.trim()
-    );
+    for judgement in delivery.judgements {
+        let _ = write!(
+            text,
+            "\n## {} ({})\n\n{}\n",
+            judgement.role.name,
+            kind(judgement.role.stage),
+            judgement.text.trim()
+        );
+    }
+    text.push_str("\n## Não validado\n\n");
+    for (stage, missing) in [
+        (Stage::Review, "- Nenhum agente revisou a mudança.\n"),
+        (Stage::Test, "- Nenhum agente usou o programa.\n"),
+    ] {
+        if !delivery
+            .judgements
+            .iter()
+            .any(|judgement| judgement.role.stage == stage)
+        {
+            text.push_str(missing);
+        }
+    }
+    text.push_str("- Só o que aparece acima foi executado. Produção não foi verificada.\n");
+    text
+}
+
+fn kind(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Build => "execução",
+        Stage::Review => "revisão",
+        Stage::Test => "teste",
+    }
+}
+
+/// Agents quote paths from the operator's machine, and this text may become public.
+pub(crate) fn without_local_paths(text: &str, worktree: &Path, artifacts: &Path) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut text = text
+        .replace(&*artifacts.to_string_lossy(), "evidências")
+        .replace(&*worktree.to_string_lossy(), ".");
+    if home.len() > 1 {
+        text = text.replace(&home, "~");
+    }
     text
 }
 

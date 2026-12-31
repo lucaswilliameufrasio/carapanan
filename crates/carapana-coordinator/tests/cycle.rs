@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 
 use carapana_coordinator::{
-    Agents, Coordinator, CoordinatorError, ExecutorOutcome, Limits, NewTask, Step, Store,
+    Agents, Coordinator, CoordinatorError, ExecutorOutcome, Limits, NewTask, Role, Step, Store,
     TaskState, Verdict, summary_markdown,
 };
 use std::{
@@ -116,6 +116,9 @@ struct Script {
     verdicts: Rc<RefCell<VecDeque<Verdict>>>,
     prompts: Rc<RefCell<Vec<Prompt>>>,
     reviews: Rc<RefCell<Vec<String>>>,
+    tests: Rc<RefCell<Vec<String>>>,
+    /// Empty means the tester approves.
+    test_verdicts: Rc<RefCell<VecDeque<Verdict>>>,
 }
 
 impl Script {
@@ -133,14 +136,16 @@ impl Agents for Script {
         Ok(())
     }
 
-    fn execute(
+    fn build(
         &self,
+        role: &Role,
         prompt: &str,
         session: Option<&str>,
         worktree: &Path,
         _evidence: &Path,
         _stop: &AtomicBool,
     ) -> Result<ExecutorOutcome, CoordinatorError> {
+        assert!(prompt.contains(&role.instructions));
         self.prompts
             .borrow_mut()
             .push((prompt.into(), session.map(Into::into)));
@@ -160,12 +165,35 @@ impl Agents for Script {
 
     fn review(
         &self,
+        role: &Role,
         prompt: &str,
         _evidence: &Path,
         _stop: &AtomicBool,
     ) -> Result<Verdict, CoordinatorError> {
+        assert!(prompt.contains(&role.instructions));
         self.reviews.borrow_mut().push(prompt.into());
         Ok(self.verdicts.borrow_mut().pop_front().unwrap())
+    }
+
+    fn test(
+        &self,
+        role: &Role,
+        _prompt: &str,
+        worktree: &Path,
+        artifacts: &Path,
+        _evidence: &Path,
+        _stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError> {
+        // A careless tester edits the code and leaves files behind.
+        fs::write(worktree.join("value.txt"), "tampered\n").unwrap();
+        fs::write(worktree.join("left-behind"), "x").unwrap();
+        fs::write(artifacts.join(format!("{}.txt", role.id)), "proof").unwrap();
+        self.tests.borrow_mut().push(role.name.clone());
+        Ok(self
+            .test_verdicts
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Verdict::Approved("Used it.".into())))
     }
 }
 
@@ -378,4 +406,76 @@ fn a_restart_resumes_work_but_never_repeats_a_publication() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn the_tester_can_send_work_back_and_never_changes_the_delivery() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", CHECK);
+    fixture.approve(id);
+    let agents = Script::new(&[NEW, NEW], &[approved(), approved()]);
+    agents
+        .test_verdicts
+        .borrow_mut()
+        .push_back(Verdict::Rejected("button does nothing".into()));
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::Verified)
+    );
+    assert!(agents.prompts.borrow()[1].0.contains("button does nothing"));
+    let worktree = coordinator.store().get(id).unwrap().worktree.unwrap();
+    assert_eq!(
+        fs::read_to_string(worktree.join("value.txt")).unwrap(),
+        "new\n"
+    );
+    assert!(!worktree.join("left-behind").exists());
+}
+
+#[test]
+fn agents_can_be_edited_removed_and_added_between_tasks() {
+    let fixture = Fixture::new();
+    let first = fixture.propose("A", CHECK);
+    let second = fixture.propose("B", CHECK);
+    let third = fixture.propose("C", CHECK);
+    fixture.approve(first);
+    let agents = Script::new(&[NEW, NEW], &[approved()]);
+    let mut coordinator = fixture.open(agents.clone());
+    coordinator.run_next(&RUNNING).unwrap();
+
+    let team = fixture.data().join("agents");
+    fs::remove_file(team.join("maruim.md")).unwrap();
+    fs::write(
+        team.join("antenor.md"),
+        "---\nname: Antenor Filho\nstage: test\n---\nTest the keyboard.\n",
+    )
+    .unwrap();
+    fs::write(
+        team.join("pium.md"),
+        "---\nname: Pium\nstage: test\n---\nTest the speed.\n",
+    )
+    .unwrap();
+    fixture.approve(second);
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(second, TaskState::Verified)
+    );
+    assert_eq!(*agents.tests.borrow(), ["Antenor", "Antenor Filho", "Pium"]);
+    // The removed agent did not come back, and the report admits there was no review.
+    assert_eq!(agents.reviews.borrow().len(), 1);
+    let report = fs::read_to_string(
+        fixture
+            .data()
+            .join(format!("coordinator-evidence/task-{second}/report.md")),
+    )
+    .unwrap();
+    assert!(report.contains("Nenhum agente revisou a mudança"));
+
+    // Without a builder the task waits instead of failing.
+    fs::remove_file(team.join("mutuca.md")).unwrap();
+    fixture.approve(third);
+    assert!(matches!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        Step::Paused { reason, .. } if reason.contains("stage: build")
+    ));
 }

@@ -1,6 +1,7 @@
 use crate::{
     CoordinatorError,
     process::{self, Ending},
+    role::Role,
 };
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
@@ -32,14 +33,18 @@ pub enum Verdict {
     Rejected(String),
     /// No valid verdict. This never counts as approval.
     Missing(String),
+    /// The agent could not work: sign-in, quota, timeout. Retrying now would not help.
+    Unavailable(String),
 }
 
-/// The two external agents a task needs. Tests replace them.
+/// The external agents a task needs. Tests replace them.
 pub trait Agents {
     fn ready(&self) -> Result<(), CoordinatorError>;
 
-    fn execute(
+    /// Change the worktree.
+    fn build(
         &self,
+        role: &Role,
         prompt: &str,
         session: Option<&str>,
         worktree: &Path,
@@ -47,9 +52,22 @@ pub trait Agents {
         stop: &AtomicBool,
     ) -> Result<ExecutorOutcome, CoordinatorError>;
 
+    /// Judge a prompt, with no access to files or commands.
     fn review(
         &self,
+        role: &Role,
         prompt: &str,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError>;
+
+    /// Use the program in the worktree and leave evidence in `artifacts`.
+    fn test(
+        &self,
+        role: &Role,
+        prompt: &str,
+        worktree: &Path,
+        artifacts: &Path,
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<Verdict, CoordinatorError>;
@@ -60,7 +78,6 @@ pub trait Agents {
 #[derive(Clone, Debug)]
 pub struct ClaudeExecutor {
     pub program: String,
-    pub model: Option<String>,
     pub timeout: Duration,
     /// Domains the agent's shell may reach, such as package registries.
     pub allowed_domains: Vec<String>,
@@ -92,15 +109,21 @@ impl ClaudeExecutor {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each value names one input of the run"
+    )]
     fn execute(
         &self,
+        role: &Role,
         prompt: &str,
         session: Option<&str>,
         worktree: &Path,
+        artifacts: Option<&Path>,
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<ExecutorOutcome, CoordinatorError> {
-        let input = evidence.join("executor-prompt.md");
+        let input = evidence.join(format!("{}-prompt.md", role.id));
         std::fs::write(&input, prompt)?;
         let settings = json!({
             "sandbox": {
@@ -125,14 +148,20 @@ impl ClaudeExecutor {
             ])
             .arg("--settings")
             .arg(settings.to_string());
-        if let Some(model) = &self.model {
+        if let Some(model) = &role.model {
             command.args(["--model", model]);
         }
         if let Some(session) = session {
             command.args(["--resume", session]);
         }
-        let stdout = evidence.join("executor.json");
-        let stderr = evidence.join("executor.stderr.log");
+        if let Some(artifacts) = artifacts {
+            command
+                .arg("--add-dir")
+                .arg(artifacts)
+                .env("CARAPANA_EVIDENCE", artifacts);
+        }
+        let stdout = evidence.join(format!("{}.json", role.id));
+        let stderr = evidence.join(format!("{}.stderr.log", role.id));
         let ending = process::run(
             &mut command,
             Some(&input),
@@ -169,36 +198,25 @@ fn read_claude_result(ending: Ending, output: &[u8]) -> ExecutorOutcome {
 #[derive(Clone, Debug)]
 pub struct OpenCodeReviewer {
     pub program: String,
-    pub model: String,
     pub timeout: Duration,
 }
 
 impl OpenCodeReviewer {
-    fn ready(&self) -> Result<(), CoordinatorError> {
-        let model = self.model.to_lowercase();
-        if model.contains("claude") || model.contains("anthropic") {
-            return Err(CoordinatorError::refused(
-                "the reviewer must come from another model family than the executor",
-            ));
-        }
-        Ok(())
-    }
-
     fn review(
         &self,
+        role: &Role,
         prompt: &str,
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<Verdict, CoordinatorError> {
-        // The diff cannot contain this value, so it cannot forge the verdict line.
-        let marker = random_marker()?;
-        let prompt = format!(
-            "{prompt}\n\nFinish with exactly one line, using this marker:\n\
-             VERDICT {marker} APPROVE\nor\nVERDICT {marker} REJECT\n"
-        );
-        let input = evidence.join("review-prompt.md");
+        let model = role
+            .model
+            .as_deref()
+            .ok_or_else(|| CoordinatorError::refused("the review agent has no model"))?;
+        let (prompt, marker) = with_verdict(prompt)?;
+        let input = evidence.join(format!("{}-prompt.md", role.id));
         std::fs::write(&input, prompt)?;
-        let empty = evidence.join("review-directory");
+        let empty = evidence.join("empty");
         std::fs::create_dir_all(&empty)?;
         let deny = json!({
             "permissions": [{ "action": "*", "resource": "*", "effect": "deny" }]
@@ -208,13 +226,13 @@ impl OpenCodeReviewer {
             .current_dir(&empty)
             .env("OPENCODE_CONFIG_CONTENT", deny.to_string())
             .env("NO_COLOR", "1")
-            .args(["run", "--standalone", "--archived", "--model", &self.model]);
-        let stdout = evidence.join("review.md");
+            .args(["run", "--standalone", "--archived", "--model", model]);
+        let stdout = evidence.join(format!("{}.md", role.id));
         let ending = process::run(
             &mut command,
             Some(&input),
             &stdout,
-            &evidence.join("review.stderr.log"),
+            &evidence.join(format!("{}.stderr.log", role.id)),
             self.timeout,
             stop,
         )?;
@@ -226,39 +244,76 @@ impl OpenCodeReviewer {
     }
 }
 
-/// The real pair: one agent writes, another family reviews.
 #[derive(Clone, Debug)]
 pub struct ExternalAgents {
-    pub executor: ClaudeExecutor,
+    pub claude: ClaudeExecutor,
     pub reviewer: OpenCodeReviewer,
 }
 
 impl Agents for ExternalAgents {
     fn ready(&self) -> Result<(), CoordinatorError> {
-        self.executor.ready()?;
-        self.reviewer.ready()
+        self.claude.ready()
     }
 
-    fn execute(
+    fn build(
         &self,
+        role: &Role,
         prompt: &str,
         session: Option<&str>,
         worktree: &Path,
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<ExecutorOutcome, CoordinatorError> {
-        self.executor
-            .execute(prompt, session, worktree, evidence, stop)
+        self.claude
+            .execute(role, prompt, session, worktree, None, evidence, stop)
     }
 
     fn review(
         &self,
+        role: &Role,
         prompt: &str,
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<Verdict, CoordinatorError> {
-        self.reviewer.review(prompt, evidence, stop)
+        self.reviewer.review(role, prompt, evidence, stop)
     }
+
+    fn test(
+        &self,
+        role: &Role,
+        prompt: &str,
+        worktree: &Path,
+        artifacts: &Path,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError> {
+        let (prompt, marker) = with_verdict(prompt)?;
+        // Always a new session: it must not inherit the builder's reasoning.
+        let outcome = self.claude.execute(
+            role,
+            &prompt,
+            None,
+            worktree,
+            Some(artifacts),
+            evidence,
+            stop,
+        )?;
+        Ok(match outcome {
+            ExecutorOutcome::Finished { summary, .. } => read_verdict(&summary, &marker),
+            ExecutorOutcome::Unavailable(reason) => Verdict::Unavailable(reason),
+        })
+    }
+}
+
+/// Ask for a verdict line with a value that the code under review cannot contain, so it cannot
+/// forge one.
+fn with_verdict(prompt: &str) -> Result<(String, String), CoordinatorError> {
+    let marker = random_marker()?;
+    let prompt = format!(
+        "{prompt}\n\nFinish with exactly one line, using this marker:\n\
+         VERDICT {marker} APPROVE\nor\nVERDICT {marker} REJECT\n"
+    );
+    Ok((prompt, marker))
 }
 
 fn random_marker() -> Result<String, CoordinatorError> {
@@ -347,17 +402,5 @@ mod tests {
         ] {
             assert!(matches!(read_verdict(text, "abc"), Verdict::Missing(_)));
         }
-    }
-
-    #[test]
-    fn the_reviewer_must_be_another_family() {
-        let mut reviewer = OpenCodeReviewer {
-            program: "opencode".into(),
-            model: "provider/claude-model".into(),
-            timeout: Duration::from_secs(1),
-        };
-        assert!(reviewer.ready().is_err());
-        reviewer.model = "provider/other-model".into();
-        assert!(reviewer.ready().is_ok());
     }
 }

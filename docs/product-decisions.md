@@ -1665,3 +1665,19 @@ reabrir; não antecipa o Delivery 10, não autoriza implementação e não alter
   registradas. A liberação é por repositório, depois do piloto.
 - Continuam pedindo o ok do operador: banco, pagamentos, autenticação, infraestrutura e merge
   em branch que publica sozinha. Deploy e flag têm ordem separada.
+
+## PD-69 — Agentes são documentos do operador
+
+**Data:** 30 de dezembro de 2026
+
+**Status:** aprovado pelo operador.
+
+- Cada agente é um documento Markdown fora dos repositórios. O operador pode editar, remover e
+  criar agentes. Um padrão removido não volta sozinho.
+- Os padrões têm nome bem-humorado, na linha do carapanã: Mutuca executa, Maruim revisa e
+  Antenor testa.
+- O documento define o papel, não as permissões. Isolamento, limites e regras de aprovação
+  continuam no coordenador e nenhum documento os afrouxa.
+- Quem escreve não revisa. Revisor e testador não recebem o resumo nem o nome de quem escreveu.
+- O testador roda em sessão própria. O que ele alterar na worktree é descartado.
+- Sem revisor ou sem testador a tarefa ainda pode terminar, e o relatório diz o que faltou.

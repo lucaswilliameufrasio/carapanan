@@ -17,8 +17,31 @@ piloto no Linux, já entrega tarefas aprovadas ao Claude Code e guarda evidênci
 
 ## Coordenador
 
-Entrega uma tarefa aprovada ao Claude Code em uma worktree própria, roda as checagens isoladas,
-pede revisão a um modelo de outra família e guarda um relatório. O merge é seu.
+Entrega uma tarefa aprovada a um time de agentes, roda as checagens isoladas e guarda um relatório
+com as provas. O merge é seu.
+
+| Agente  | Papel                                                 | Onde roda                                |
+| ------- | ----------------------------------------------------- | ---------------------------------------- |
+| Mutuca  | Executa. Não larga até resolver.                      | Claude Code, em worktree própria         |
+| Maruim  | Revisa. Pequeno, passa por qualquer brecha.           | Modelo de outra família, sem ferramentas |
+| Antenor | Testa. Antena ligada, usa o programa e guarda provas. | Claude Code, em outra sessão             |
+
+Cada agente é um documento Markdown em uma pasta que `carapanan work agents` mostra. Edite o papel,
+apague o arquivo para tirar o agente ou crie outro:
+
+```md
+---
+name: Pium
+stage: test
+---
+
+Meça se a tela ficou mais lenta do que antes.
+```
+
+`stage` é `build`, `review` ou `test`. É preciso ter exatamente um `build`; os outros são
+opcionais, e todos precisam aprovar. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
+diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
+revisão ou teste.
 
 Precisa de Linux, `git`, `bwrap`, `claude` com login feito em `claude auth login` e `opencode`.
 
@@ -26,7 +49,7 @@ Precisa de Linux, `git`, `bwrap`, `claude` com login feito em `claude auth login
 carapanan work add --repo ~/projetos/loja --key LOJA-12 --title "Corrigir total" \
   --request pedido.md --check "make test"
 carapanan work approve 1
-carapanan work run --reviewer PROVEDOR/MODELO --worktrees ~/worktrees --follow
+carapanan work run --worktrees ~/worktrees --follow
 carapanan work list
 carapanan work report --days 7
 ```

@@ -1,6 +1,6 @@
 use carapana_coordinator::{
     ClaudeExecutor, Coordinator, ExternalAgents, Limits, NewTask, OpenCodeReviewer, Step, Store,
-    Task, TaskState, summary_markdown,
+    Task, TaskState, load_roles, summary_markdown,
 };
 use carapana_storage::user_data_directory;
 use clap::{Args, Subcommand};
@@ -28,6 +28,8 @@ pub(crate) enum WorkCommands {
     List,
     /// Show one task, including where its evidence is.
     Show { id: i64 },
+    /// List the agents and the documents that define them. Edit, remove or add documents freely.
+    Agents,
     /// Work on approved tasks, one at a time.
     Run(RunTasks),
     /// Send a task that needed you back to the agent, optionally with guidance.
@@ -90,12 +92,6 @@ pub(crate) struct RunTasks {
     /// Keep running and wait for new approved tasks.
     #[arg(long)]
     follow: bool,
-    /// OpenCode model that reviews the work. It cannot be a Claude model.
-    #[arg(long, value_name = "PROVIDER/MODEL")]
-    reviewer: String,
-    /// Claude model for the executor; omit to use your default.
-    #[arg(long)]
-    model: Option<String>,
     /// Domain the executor's shell may reach. Repeat for each one.
     #[arg(long = "allow-domain", value_name = "DOMAIN")]
     allowed_domains: Vec<String>,
@@ -176,6 +172,22 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
                     .display()
             );
         }
+        WorkCommands::Agents => {
+            let directory = data.join("agents");
+            for role in load_roles(&directory)? {
+                let model = role
+                    .model
+                    .map(|model| format!(", {model}"))
+                    .unwrap_or_default();
+                println!(
+                    "{} [{}{model}] {}.md",
+                    role.name,
+                    role.stage.as_str(),
+                    role.id
+                );
+            }
+            println!("Documents: {}", directory.display());
+        }
         WorkCommands::Run(options) => run_tasks(options, &data)?,
         WorkCommands::Retry { id, message } => {
             let mut store = open()?;
@@ -246,15 +258,13 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
 
 fn run_tasks(options: RunTasks, data: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let agents = ExternalAgents {
-        executor: ClaudeExecutor {
+        claude: ClaudeExecutor {
             program: "claude".into(),
-            model: options.model,
             timeout: Duration::from_secs(60 * 60),
             allowed_domains: options.allowed_domains,
         },
         reviewer: OpenCodeReviewer {
             program: "opencode".into(),
-            model: options.reviewer,
             timeout: Duration::from_secs(15 * 60),
         },
     };

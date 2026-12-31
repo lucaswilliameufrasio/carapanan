@@ -2,7 +2,7 @@
 
 - ID: coordenador-continuo
 - Responsável: agente desta execução; operador para o piloto
-- Atualizado: 2026-12-30, revisão 2
+- Atualizado: 2026-12-30, revisão 3
 - Estado: parcial
 - Checkout: `feat/coordenador-continuo`, a partir de `c1a3617`
 
@@ -16,6 +16,8 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Proposta aprovada e decisões PD-66, PD-67 e PD-68 registradas.
 - [x] Crate `carapana-coordinator` e comandos `carapanan work`.
 - [x] Teste real com Claude Code e um revisor de outra família em repositório descartável.
+- [x] Agentes em documentos editáveis (PD-69), com testador que usa o programa.
+- [x] Teste real de tela: o testador abriu o navegador, guardou prints em três tamanhos e aprovou.
 - [ ] Abrir uma PR real: o código existe e não foi exercitado.
 - [ ] Primeira tarefa no repositório do piloto.
 - [ ] Ler tarefas do tracker e escrever o resultado nele.
