@@ -1,0 +1,381 @@
+//! Drives the whole cycle with real Git and the real sandbox. Only the two agents are fake.
+#![cfg(target_os = "linux")]
+
+use carapana_coordinator::{
+    Agents, Coordinator, CoordinatorError, ExecutorOutcome, Limits, NewTask, Step, Store,
+    TaskState, Verdict, summary_markdown,
+};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        // Not under /tmp: the sandbox replaces it, as it would for a real worktree.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "cycle-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("data")).unwrap();
+        let repository = root.join("repository");
+        fs::create_dir_all(&repository).unwrap();
+        fs::write(repository.join("value.txt"), "old\n").unwrap();
+        for arguments in [
+            &["init", "--quiet", "--initial-branch", "main"][..],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.invalid"],
+            &["add", "."],
+            &["commit", "--quiet", "-m", "start"],
+        ] {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&repository)
+                    .args(arguments)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        Self { root }
+    }
+
+    fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.data().join("coordinator.sqlite3")).unwrap()
+    }
+
+    fn propose(&self, key: &str, check: &str) -> i64 {
+        self.store()
+            .add(
+                &NewTask {
+                    source: "local".into(),
+                    external_key: key.into(),
+                    title: format!("Change {key}"),
+                    request: "Make the value new.".into(),
+                    repository: self.root.join("repository"),
+                    base: "main".into(),
+                    setup: vec![],
+                    checks: vec![check.into()],
+                    readable: vec![],
+                    publish: false,
+                    publish_checks: vec![],
+                },
+                1,
+            )
+            .unwrap()
+    }
+
+    fn approve(&self, id: i64) {
+        self.store()
+            .transition(id, &[TaskState::Proposed], TaskState::Ready, "ok", 2)
+            .unwrap();
+    }
+
+    fn open(&self, agents: Script) -> Coordinator<Script> {
+        Coordinator::open(
+            &self.data(),
+            &self.root.join("worktrees"),
+            agents,
+            Limits::default(),
+        )
+        .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+type Write = (&'static str, &'static str);
+/// What the executor was asked, and the session it continued.
+type Prompt = (String, Option<String>);
+
+#[derive(Clone, Default)]
+struct Script {
+    /// One set of files per executor run; an empty queue means the plan is unavailable.
+    runs: Rc<RefCell<VecDeque<Vec<Write>>>>,
+    verdicts: Rc<RefCell<VecDeque<Verdict>>>,
+    prompts: Rc<RefCell<Vec<Prompt>>>,
+    reviews: Rc<RefCell<Vec<String>>>,
+}
+
+impl Script {
+    fn new(runs: &[&[Write]], verdicts: &[Verdict]) -> Self {
+        Self {
+            runs: Rc::new(RefCell::new(runs.iter().map(|run| run.to_vec()).collect())),
+            verdicts: Rc::new(RefCell::new(verdicts.iter().cloned().collect())),
+            ..Self::default()
+        }
+    }
+}
+
+impl Agents for Script {
+    fn ready(&self) -> Result<(), CoordinatorError> {
+        Ok(())
+    }
+
+    fn execute(
+        &self,
+        prompt: &str,
+        session: Option<&str>,
+        worktree: &Path,
+        _evidence: &Path,
+        _stop: &AtomicBool,
+    ) -> Result<ExecutorOutcome, CoordinatorError> {
+        self.prompts
+            .borrow_mut()
+            .push((prompt.into(), session.map(Into::into)));
+        let Some(files) = self.runs.borrow_mut().pop_front() else {
+            return Ok(ExecutorOutcome::Unavailable("limit reached".into()));
+        };
+        for (path, content) in files {
+            let path = worktree.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        Ok(ExecutorOutcome::Finished {
+            session: "session-1".into(),
+            summary: "Changed the value.".into(),
+        })
+    }
+
+    fn review(
+        &self,
+        prompt: &str,
+        _evidence: &Path,
+        _stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError> {
+        self.reviews.borrow_mut().push(prompt.into());
+        Ok(self.verdicts.borrow_mut().pop_front().unwrap())
+    }
+}
+
+fn approved() -> Verdict {
+    Verdict::Approved("Looks right.".into())
+}
+
+fn finished(id: i64, state: TaskState) -> Step {
+    Step::Finished { id, state }
+}
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+const NEW: &[Write] = &[("value.txt", "new\n")];
+const CHECK: &str = "grep -qx new value.txt";
+
+#[test]
+fn an_unapproved_task_never_reaches_an_agent() {
+    let fixture = Fixture::new();
+    fixture.propose("A", CHECK);
+    let agents = Script::new(&[NEW], &[approved()]);
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(coordinator.run_next(&RUNNING).unwrap(), Step::Idle);
+    assert!(agents.prompts.borrow().is_empty());
+}
+
+#[test]
+fn a_failed_check_and_a_rejection_go_back_to_the_same_session() {
+    let fixture = Fixture::new();
+    let check =
+        "cat value.txt; cp value.txt \"$CARAPANA_EVIDENCE/value.txt\"; grep -qx new value.txt";
+    let id = fixture.propose("A", check);
+    fixture.approve(id);
+    let agents = Script::new(
+        &[&[("value.txt", "wrong\n")], NEW, NEW],
+        &[Verdict::Rejected("missing test".into()), approved()],
+    );
+    let mut coordinator = fixture.open(agents.clone());
+    // The third run writes the same content, so the reviewer sees the same single commit.
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::Verified)
+    );
+    let prompts = agents.prompts.borrow();
+    assert_eq!(prompts[0].1, None);
+    assert!(prompts[1].0.contains("wrong") && prompts[1].1.as_deref() == Some("session-1"));
+    assert!(prompts[2].0.contains("missing test"));
+
+    let task = coordinator.store().get(id).unwrap();
+    assert_eq!(task.attempts, 3);
+    let worktree = task.worktree.unwrap();
+    let count = Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["rev-list", "--count", "main..HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(count.stdout, b"1\n");
+    // The repository the operator uses is untouched.
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("repository/value.txt")).unwrap(),
+        "old\n"
+    );
+    let evidence = fixture
+        .data()
+        .join(format!("coordinator-evidence/task-{id}"));
+    let report = fs::read_to_string(evidence.join("report.md")).unwrap();
+    assert!(report.contains(&task.head_commit.unwrap()));
+    assert!(report.contains("exit 0") && report.contains("`value.txt`"));
+    assert!(!report.contains(fixture.root.to_str().unwrap()));
+    assert!(evidence.join("attempt-3/artifacts/value.txt").exists());
+    let summary = summary_markdown(
+        &coordinator.store().list().unwrap(),
+        &coordinator.store().events_since(0).unwrap(),
+        1,
+    );
+    assert!(summary.contains("Verificado, aguardando merge (1)"));
+}
+
+#[test]
+fn checks_cannot_reach_the_operators_files_or_network() {
+    let fixture = Fixture::new();
+    let outside = fixture.root.join("data/escaped");
+    let repository = fixture.root.join("repository");
+    // Writes may land in the sandbox's empty home; what matters is that none reaches the host.
+    let script = format!(
+        "touch {} {} {}/.git/hooks/escaped; test ! -e ~/.ssh && test ! -e ~/.claude \
+         && test \"$(tail -n +3 /proc/net/dev | grep -vc '^ *lo:')\" = 0",
+        outside.display(),
+        repository.join("escaped").display(),
+        repository.display()
+    );
+    let id = fixture.propose("A", &script);
+    fixture.approve(id);
+    let mut coordinator = fixture.open(Script::new(&[NEW, NEW, NEW], &[approved()]));
+    let step = coordinator.run_next(&RUNNING).unwrap();
+    let log = fs::read_to_string(fixture.data().join(format!(
+        "coordinator-evidence/task-{id}/attempt-1/check-1.log"
+    )))
+    .unwrap();
+    assert_eq!(step, finished(id, TaskState::Verified), "{log}");
+    for path in [
+        outside,
+        repository.join("escaped"),
+        repository.join(".git/hooks/escaped"),
+    ] {
+        assert!(!path.exists(), "{}", path.display());
+    }
+}
+
+#[test]
+fn guarded_files_credentials_and_missing_verdicts_need_the_operator() {
+    let fixture = Fixture::new();
+    let guarded = fixture.propose("A", CHECK);
+    let secret = fixture.propose("B", CHECK);
+    let silent = fixture.propose("C", CHECK);
+    for id in [guarded, secret, silent] {
+        fixture.approve(id);
+    }
+    let agents = Script::new(
+        &[
+            &[("value.txt", "new\n"), (".claude/settings.json", "{}\n")],
+            &[("value.txt", "new\n"), ("env", "API_KEY=synthetic-value\n")],
+            NEW,
+        ],
+        &[Verdict::Missing("no verdict".into())],
+    );
+    let mut coordinator = fixture.open(agents.clone());
+    for id in [guarded, secret, silent] {
+        assert_eq!(
+            coordinator.run_next(&RUNNING).unwrap(),
+            finished(id, TaskState::NeedsOperator)
+        );
+    }
+    // Only the third change was ever shown to the reviewer.
+    assert_eq!(agents.reviews.borrow().len(), 1);
+    // Three decisions are waiting, so a new task does not start.
+    let next = fixture.propose("D", CHECK);
+    fixture.approve(next);
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        Step::WaitingForOperator(3)
+    );
+}
+
+#[test]
+fn an_unavailable_plan_pauses_and_keeps_the_task_ready() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", CHECK);
+    fixture.approve(id);
+    let mut coordinator = fixture.open(Script::new(&[], &[]));
+    assert!(matches!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        Step::Paused { reason, .. } if reason == "limit reached"
+    ));
+    assert_eq!(coordinator.store().get(id).unwrap().state, TaskState::Ready);
+}
+
+#[test]
+fn it_gives_up_after_the_attempt_limit() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", "false");
+    fixture.approve(id);
+    let agents = Script::new(&[NEW, NEW, NEW, NEW], &[]);
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::NeedsOperator)
+    );
+    assert_eq!(agents.prompts.borrow().len(), 3);
+}
+
+#[test]
+fn a_restart_resumes_work_but_never_repeats_a_publication() {
+    let fixture = Fixture::new();
+    let working = fixture.propose("A", CHECK);
+    let publishing = fixture.propose("B", CHECK);
+    for id in [working, publishing] {
+        fixture.approve(id);
+        fixture
+            .store()
+            .transition(id, &[TaskState::Ready], TaskState::Running, "x", 3)
+            .unwrap();
+    }
+    fixture
+        .store()
+        .transition(
+            publishing,
+            &[TaskState::Running],
+            TaskState::Publishing,
+            "x",
+            4,
+        )
+        .unwrap();
+    let coordinator = fixture.open(Script::default());
+    assert_eq!(
+        coordinator.store().get(working).unwrap().state,
+        TaskState::Ready
+    );
+    assert_eq!(
+        coordinator.store().get(publishing).unwrap().state,
+        TaskState::NeedsOperator
+    );
+    // A second coordinator cannot run beside this one.
+    assert!(
+        Coordinator::open(
+            &fixture.data(),
+            &fixture.root.join("worktrees"),
+            Script::default(),
+            Limits::default(),
+        )
+        .is_err()
+    );
+}

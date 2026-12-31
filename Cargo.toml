@@ -5,6 +5,7 @@ members = [
     "crates/carapana-storage",
     "crates/carapana-sandbox",
     "crates/carapana-daemon",
+    "crates/carapana-coordinator",
     "crates/carapana-cli",
     "crates/carapana-tools",
     "crates/carapana-openai",

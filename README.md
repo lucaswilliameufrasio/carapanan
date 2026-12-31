@@ -12,7 +12,31 @@ Local-first, model-agnostic coding-agent harness, com implementação principal 
 em andamento. A CLI/TUI real Unix consulta o daemon; a CLI também cria sessões pausadas e
 persiste mensagens inertes na fila. Recovery só pode ser retomado com revalidação e
 confirmação explícita. O protótipo web/mobile continua isolado, com estado simulado: ainda
-não se conecta ao daemon. Não há provider real nem execução de tarefas/tools.
+não se conecta ao daemon. O agente próprio ainda não executa tarefas. O **coordenador**, em
+piloto no Linux, já entrega tarefas aprovadas ao Claude Code e guarda evidências.
+
+## Coordenador
+
+Entrega uma tarefa aprovada ao Claude Code em uma worktree própria, roda as checagens isoladas,
+pede revisão a um modelo de outra família e guarda um relatório. O merge é seu.
+
+Precisa de Linux, `git`, `bwrap`, `claude` com login feito em `claude auth login` e `opencode`.
+
+```sh
+carapanan work add --repo ~/projetos/loja --key LOJA-12 --title "Corrigir total" \
+  --request pedido.md --check "make test"
+carapanan work approve 1
+carapanan work run --reviewer PROVEDOR/MODELO --worktrees ~/worktrees --follow
+carapanan work list
+carapanan work report --days 7
+```
+
+- Uma checagem pode deixar vídeos, prints e medições em `$CARAPANA_EVIDENCE`.
+- `--setup` prepara a worktree com rede; `--check` roda sem rede. Os dois veem uma home vazia.
+- `--pull-request` envia a branch e abre a PR depois da verificação.
+- Falha volta ao mesmo agente até três vezes. Depois, ou se o login ou a cota acabar, ele para.
+- Mudança em configuração de agente ou de CI sempre espera você.
+- As aprovações vêm de comandos no terminal; elas não provam que foi uma pessoa.
 
 ## Experimentar
 

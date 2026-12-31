@@ -20,6 +20,8 @@ const MAX_SMOKE_RESPONSE_BYTES: usize = 1024;
 
 #[cfg(unix)]
 mod tui;
+#[cfg(unix)]
+mod work;
 
 #[cfg(unix)]
 use carapana_daemon::{DaemonService, IpcAttachment, ipc_request};
@@ -228,6 +230,10 @@ enum Commands {
         #[arg(long)]
         expected_sequence: Option<i64>,
     },
+    /// Hand approved tasks to external agents, verify them and keep evidence.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Work(work::WorkCommands),
     /// Open the terminal client for session management, inspection, and gated recovery actions.
     Tui,
     /// Sign in to ChatGPT and use its eligible plan without configuring an API key.
@@ -338,6 +344,7 @@ fn run_client(
     match command {
         Commands::Daemon => unreachable!("daemon command is handled before client dispatch"),
         Commands::Tui => return tui::run(path),
+        Commands::Work(_) => unreachable!("work commands are handled before IPC dispatch"),
         Commands::ChatGpt(_) => unreachable!("ChatGPT commands are handled before IPC dispatch"),
         Commands::SandboxProbe => unreachable!("sandbox probe is handled before IPC dispatch"),
         Commands::ContextBudget { .. } => {
@@ -2080,6 +2087,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Commands::Skills { command } => run_skill_reference(command, &mut io::stdout().lock()),
         Commands::Daemon => run_daemon(),
         Commands::Tui => tui::run(&socket_path()?),
+        Commands::Work(command) => work::run(command),
         Commands::ChatGpt(command) => run_chatgpt(command, &mut io::stdout().lock()),
         command => run_client(command, &socket_path()?, &mut io::stdout().lock()),
     }

@@ -32,6 +32,9 @@ seguintes continuam seguindo seus próprios escopos e gates do roadmap.
 
 ## PD-02 — Primeiro dogfooding e ChatGPT
 
+> **Alterada pela [PD-66](#pd-66--coordenador-contínuo-é-o-primeiro-uso)** quanto à ordem: o
+> primeiro uso é o coordenador. As três jornadas abaixo continuam sendo o gate do agente próprio.
+
 Depois do gate do Delivery 0, priorizar CLI/TUI, assinatura ChatGPT, edição/execução
 seguras, sessões persistentes, MCP/skills (ai-memory prioritário) e validação.
 Web/mobile continuam obrigatórios no protótipo, mas sua conexão real não bloqueia esse
@@ -1510,6 +1513,9 @@ quando a política explícita de fila estiver configurada. Sem ativar execução
 
 ## PD-62 — Credencial de terceiro, sem token de assinatura alheia
 
+> **Alterada pela [PD-67](#pd-67--claude-code-oficial-como-executor)** quanto a chamar o Claude
+> Code oficial. A proibição de coletar, guardar ou reenviar tokens continua.
+
 **Data:** 30 de novembro de 2026
 
 **Status:** aprovado pelo operador. Fronteira de produto a partir dos termos públicos lidos
@@ -1537,6 +1543,8 @@ em 28 de novembro de 2026. Não é parecer jurídico e não autoriza implementa�
   comparável ao Sign in with ChatGPT.
 
 ## PD-63 — Orquestrador de cards, depois que uma sessão local termina uma tarefa
+
+> **Alterada pelas PD-66, PD-67 e PD-68** quanto ao momento, aos executores e ao merge.
 
 **Data:** 30 de novembro de 2026
 
@@ -1617,3 +1625,43 @@ reabrir; não antecipa o Delivery 10, não autoriza implementação e não alter
   Reabrir não autoriza implementar.
 - Consequência: Web/PWA real continua no escopo dos Deliveries 10–15. Esta decisão não muda data,
   não fecha delivery e não substitui os gates de segurança.
+
+## PD-66 — Coordenador contínuo é o primeiro uso
+
+**Data:** 30 de dezembro de 2026
+
+**Status:** aprovado pelo operador. Contexto e alternativas na
+[proposta](proposals/coordenador-continuo.md).
+
+- O primeiro uso do Carapanã é coordenar agentes externos, não um agente próprio. O agente
+  próprio continua no plano e entra depois como mais um executor.
+- O coordenador começa agora, sem esperar as três jornadas da PD-02.
+- Ele distribui, cobra, verifica e registra. Não edita código, não faz deploy e não liga flag.
+- Toda tarefa precisa do ok do operador antes de um agente começar.
+- O primeiro repositório é o gestor de trabalho do operador, com uma tarefa por vez.
+
+## PD-67 — Claude Code oficial como executor
+
+**Data:** 30 de dezembro de 2026
+
+**Status:** aprovado pelo operador para uso próprio. Não é parecer jurídico.
+
+- O executor é o binário oficial do Claude Code, sem modificação, com o login feito pelo
+  próprio operador em `claude auth login`. Não se usa chave de API.
+- O Carapanã não lê, guarda nem repassa o token. Variáveis que trocariam o plano por cobrança
+  de API são retiradas do processo, e sem login por plano nada começa.
+- Cota esgotada pausa. Não há rodízio de contas nem cobrança automática.
+- Os [termos](https://code.claude.com/docs/en/legal-and-compliance) não permitem oferecer login
+  do Claude a terceiros nem usar o plano em nome de outras pessoas. Rever antes de distribuir.
+- O revisor é de outra família de modelo e roda sem ferramentas, porque lê conteúdo não confiável.
+
+## PD-68 — Merge automático com evidências
+
+**Data:** 30 de dezembro de 2026
+
+**Status:** aprovado pelo operador como regra. Ainda não implementado: no piloto, o merge é dele.
+
+- O coordenador poderá fazer merge quando a verificação passar e as evidências estiverem
+  registradas. A liberação é por repositório, depois do piloto.
+- Continuam pedindo o ok do operador: banco, pagamentos, autenticação, infraestrutura e merge
+  em branch que publica sozinha. Deploy e flag têm ordem separada.
