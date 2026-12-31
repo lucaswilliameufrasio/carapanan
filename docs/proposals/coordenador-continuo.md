@@ -183,15 +183,18 @@ o contrário.
 
 ## Próximos agentes
 
-Os três primeiros já existem. Os outros são sugestões, inspiradas no fluxo que a poteto descreve,
+Muriçoca, Mutuca, Maruim e Antenor já existem. Os outros são sugestões, inspiradas no fluxo que a poteto descreve,
 e só entram quando houver trabalho para eles:
 
-| Nome     | Papel                                                       | Depende de                  |
-| -------- | ----------------------------------------------------------- | --------------------------- |
-| Muriçoca | Zumbe na fila: junta repetidos e barra pedido sem prova     | leitura do tracker          |
-| Pium     | Pesquisa e testa a ideia antes de construir                 | uma etapa antes da execução |
-| Mucuim   | Coça até achar o que ficou lento                            | medição de base por projeto |
-| Jacinta  | Pousa: única que escreve na `main`, testando o lote inteiro | merge automático liberado   |
+| Nome       | Papel                                                       | Depende de                  |
+| ---------- | ----------------------------------------------------------- | --------------------------- |
+| Pernilongo | Triagem: junta repetidos e barra pedido sem prova           | leitura do tracker          |
+| Pium       | Pesquisa e testa a ideia antes de construir                 | uma etapa antes da execução |
+| Mucuim     | Coça até achar o que ficou lento                            | medição de base por projeto |
+| Jacinta    | Pousa: única que escreve na `main`, testando o lote inteiro | merge automático liberado   |
 
 Outras ideias a aproveitar: dois executores que não se veem na mesma tarefa, bugs plantados para
 ver se os testes percebem, e mudar um papel só depois de comparar o antigo e o novo às cegas.
+
+Recomendação, ainda sem decisão: não criar um agente CTO. Prioridade, produto, risco e merge ficam
+com o operador, e a tech lead leva a ele só o que precisa de decisão.

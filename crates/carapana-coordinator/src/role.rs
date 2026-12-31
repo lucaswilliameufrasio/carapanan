@@ -1,7 +1,12 @@
 use crate::CoordinatorError;
-use std::{fs, io::ErrorKind, path::Path};
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::Path,
+};
 
-const DEFAULTS: [(&str, &str); 3] = [
+const DEFAULTS: [(&str, &str); 4] = [
+    ("muricoca.md", include_str!("../agents/muricoca.md")),
     ("mutuca.md", include_str!("../agents/mutuca.md")),
     ("maruim.md", include_str!("../agents/maruim.md")),
     ("antenor.md", include_str!("../agents/antenor.md")),
@@ -9,6 +14,8 @@ const DEFAULTS: [(&str, &str); 3] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
+    /// Plans the task and follows it up. Runs on Claude Code and can only read.
+    Lead,
     /// Writes the change. Runs on Claude Code.
     Build,
     /// Judges the diff without tools. Runs on another model family.
@@ -20,6 +27,7 @@ pub enum Stage {
 impl Stage {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Lead => "lead",
             Self::Build => "build",
             Self::Review => "review",
             Self::Test => "test",
@@ -69,17 +77,38 @@ pub fn load_roles(directory: &Path) -> Result<Vec<Role>, CoordinatorError> {
         })?);
     }
     roles.sort_by(|left, right| (left.stage, &left.id).cmp(&(right.stage, &right.id)));
-    let builders = roles
-        .iter()
-        .filter(|role| role.stage == Stage::Build)
-        .count();
-    if builders != 1 {
+    let count = |stage| roles.iter().filter(|role| role.stage == stage).count();
+    if count(Stage::Build) != 1 {
         return Err(CoordinatorError::refused(format!(
-            "{} must have exactly one agent with `stage: build`; found {builders}",
+            "{} must have exactly one agent with `stage: build`; found {}",
+            directory.display(),
+            count(Stage::Build)
+        )));
+    }
+    if count(Stage::Lead) > 1 {
+        return Err(CoordinatorError::refused(format!(
+            "{} must have at most one agent with `stage: lead`",
             directory.display()
         )));
     }
     Ok(roles)
+}
+
+/// Write the default agents that are missing and leave every existing document as it is.
+pub fn restore_default_roles(directory: &Path) -> Result<(), CoordinatorError> {
+    fs::create_dir_all(directory)?;
+    for (name, text) in DEFAULTS {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(name))
+        {
+            Ok(mut file) => file.write_all(text.as_bytes())?,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn parse(id: &str, text: &str) -> Result<Role, String> {
@@ -109,10 +138,11 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
             "model" => model = Some(value),
             "stage" => {
                 stage = Some(match value.as_str() {
+                    "lead" => Stage::Lead,
                     "build" => Stage::Build,
                     "review" => Stage::Review,
                     "test" => Stage::Test,
-                    _ => return Err("`stage` must be build, review or test".into()),
+                    _ => return Err("`stage` must be lead, build, review or test".into()),
                 });
             }
             // A typo would otherwise be ignored in silence.

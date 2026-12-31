@@ -20,11 +20,12 @@ piloto no Linux, já entrega tarefas aprovadas ao Claude Code e guarda evidênci
 Entrega uma tarefa aprovada a um time de agentes, roda as checagens isoladas e guarda um relatório
 com as provas. O merge é seu.
 
-| Agente  | Papel                                                 | Onde roda                                |
-| ------- | ----------------------------------------------------- | ---------------------------------------- |
-| Mutuca  | Executa. Não larga até resolver.                      | Claude Code, em worktree própria         |
-| Maruim  | Revisa. Pequeno, passa por qualquer brecha.           | Modelo de outra família, sem ferramentas |
-| Antenor | Testa. Antena ligada, usa o programa e guarda provas. | Claude Code, em outra sessão             |
+| Agente   | Papel                                                                     | Onde roda                                |
+| -------- | ------------------------------------------------------------------------- | ---------------------------------------- |
+| Muriçoca | Tech lead. Zumbe no ouvido até o card andar: planeja, confere e destrava. | Claude Code, só leitura                  |
+| Mutuca   | Executa. Não larga até resolver.                                          | Claude Code, em worktree própria         |
+| Maruim   | Revisa. Pequeno, passa por qualquer brecha.                               | Modelo de outra família, sem ferramentas |
+| Antenor  | Testa. Antena ligada, usa o programa e guarda provas.                     | Claude Code, em outra sessão             |
 
 Cada agente é um documento Markdown em uma pasta que `carapanan work agents` mostra. Edite o papel,
 apague o arquivo para tirar o agente ou crie outro:
@@ -38,8 +39,9 @@ stage: test
 Meça se a tela ficou mais lenta do que antes.
 ```
 
-`stage` é `build`, `review` ou `test`. É preciso ter exatamente um `build`; os outros são
-opcionais, e todos precisam aprovar. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
+`stage` é `lead`, `build`, `review` ou `test`. É preciso ter exatamente um `build` e no máximo um
+`lead`; os outros são opcionais, e todos precisam aprovar. `carapanan work agents --restore` traz de
+volta os padrões que faltam. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
 diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
 revisão ou teste.
 

@@ -27,6 +27,8 @@ pub(crate) struct Delivery<'a> {
     pub(crate) head: &'a str,
     pub(crate) summary: &'a str,
     pub(crate) checks: &'a [CheckResult],
+    /// The lead's name and plan.
+    pub(crate) plan: Option<(&'a str, &'a str)>,
     pub(crate) builder: &'a str,
     pub(crate) judgements: &'a [Judgement<'a>],
     pub(crate) artifacts: Vec<String>,
@@ -83,6 +85,9 @@ pub(crate) fn delivery_markdown(delivery: &Delivery<'_>) -> String {
             judgement.text.trim()
         );
     }
+    if let Some((name, plan)) = delivery.plan {
+        let _ = write!(text, "\n## Plano ({name})\n\n{}\n", plan.trim());
+    }
     text.push_str("\n## Não validado\n\n");
     for (stage, missing) in [
         (Stage::Review, "- Nenhum agente revisou a mudança.\n"),
@@ -102,6 +107,7 @@ pub(crate) fn delivery_markdown(delivery: &Delivery<'_>) -> String {
 
 fn kind(stage: Stage) -> &'static str {
     match stage {
+        Stage::Lead => "plano",
         Stage::Build => "execução",
         Stage::Review => "revisão",
         Stage::Test => "teste",

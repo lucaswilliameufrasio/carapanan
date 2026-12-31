@@ -1674,10 +1674,13 @@ reabrir; não antecipa o Delivery 10, não autoriza implementação e não alter
 
 - Cada agente é um documento Markdown fora dos repositórios. O operador pode editar, remover e
   criar agentes. Um padrão removido não volta sozinho.
-- Os padrões têm nome bem-humorado, na linha do carapanã: Mutuca executa, Maruim revisa e
-  Antenor testa.
+- Os padrões têm nome bem-humorado, na linha do carapanã: Muriçoca lidera, Mutuca
+  executa, Maruim revisa e Antenor testa.
 - O documento define o papel, não as permissões. Isolamento, limites e regras de aprovação
   continuam no coordenador e nenhum documento os afrouxa.
 - Quem escreve não revisa. Revisor e testador não recebem o resumo nem o nome de quem escreveu.
 - O testador roda em sessão própria. O que ele alterar na worktree é descartado.
 - Sem revisor ou sem testador a tarefa ainda pode terminar, e o relatório diz o que faltou.
+- A tech lead só lê. Ela transforma o card em plano e critérios antes da execução, e depois de cada
+  falha decide se vale outra tentativa ou se o operador precisa entrar. O pedido aprovado vale mais
+  que o plano dela.

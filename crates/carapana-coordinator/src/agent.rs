@@ -41,6 +41,16 @@ pub enum Verdict {
 pub trait Agents {
     fn ready(&self) -> Result<(), CoordinatorError>;
 
+    /// Decide whether work should go on. Can read the worktree and nothing else.
+    fn lead(
+        &self,
+        role: &Role,
+        prompt: &str,
+        worktree: &Path,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError>;
+
     /// Change the worktree.
     fn build(
         &self,
@@ -71,6 +81,15 @@ pub trait Agents {
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<Verdict, CoordinatorError>;
+}
+
+/// What one Claude Code run may do besides reading the worktree.
+#[derive(Clone, Copy)]
+enum Access<'a> {
+    Read,
+    Edit,
+    /// Edit, and also leave files in this directory.
+    Collect(&'a Path),
 }
 
 /// The unmodified Claude Code binary, signed in by the operator with `claude auth login`.
@@ -119,7 +138,7 @@ impl ClaudeExecutor {
         prompt: &str,
         session: Option<&str>,
         worktree: &Path,
-        artifacts: Option<&Path>,
+        access: Access<'_>,
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<ExecutorOutcome, CoordinatorError> {
@@ -154,11 +173,17 @@ impl ClaudeExecutor {
         if let Some(session) = session {
             command.args(["--resume", session]);
         }
-        if let Some(artifacts) = artifacts {
-            command
-                .arg("--add-dir")
-                .arg(artifacts)
-                .env("CARAPANA_EVIDENCE", artifacts);
+        match access {
+            Access::Read => {
+                command.args(["--tools", "Read,Grep,Glob"]);
+            }
+            Access::Edit => {}
+            Access::Collect(artifacts) => {
+                command
+                    .arg("--add-dir")
+                    .arg(artifacts)
+                    .env("CARAPANA_EVIDENCE", artifacts);
+            }
         }
         let stdout = evidence.join(format!("{}.json", role.id));
         let stderr = evidence.join(format!("{}.stderr.log", role.id));
@@ -171,6 +196,25 @@ impl ClaudeExecutor {
             stop,
         )?;
         Ok(read_claude_result(ending, &std::fs::read(&stdout)?))
+    }
+
+    /// A run that ends in a verdict. Always a new session: it must not inherit the builder's
+    /// reasoning.
+    fn judge(
+        &self,
+        role: &Role,
+        prompt: &str,
+        worktree: &Path,
+        access: Access<'_>,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError> {
+        let (prompt, marker) = with_verdict(prompt)?;
+        let outcome = self.execute(role, &prompt, None, worktree, access, evidence, stop)?;
+        Ok(match outcome {
+            ExecutorOutcome::Finished { summary, .. } => read_verdict(&summary, &marker),
+            ExecutorOutcome::Unavailable(reason) => Verdict::Unavailable(reason),
+        })
     }
 }
 
@@ -255,6 +299,18 @@ impl Agents for ExternalAgents {
         self.claude.ready()
     }
 
+    fn lead(
+        &self,
+        role: &Role,
+        prompt: &str,
+        worktree: &Path,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError> {
+        self.claude
+            .judge(role, prompt, worktree, Access::Read, evidence, stop)
+    }
+
     fn build(
         &self,
         role: &Role,
@@ -264,8 +320,15 @@ impl Agents for ExternalAgents {
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<ExecutorOutcome, CoordinatorError> {
-        self.claude
-            .execute(role, prompt, session, worktree, None, evidence, stop)
+        self.claude.execute(
+            role,
+            prompt,
+            session,
+            worktree,
+            Access::Edit,
+            evidence,
+            stop,
+        )
     }
 
     fn review(
@@ -287,21 +350,14 @@ impl Agents for ExternalAgents {
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<Verdict, CoordinatorError> {
-        let (prompt, marker) = with_verdict(prompt)?;
-        // Always a new session: it must not inherit the builder's reasoning.
-        let outcome = self.claude.execute(
+        self.claude.judge(
             role,
-            &prompt,
-            None,
+            prompt,
             worktree,
-            Some(artifacts),
+            Access::Collect(artifacts),
             evidence,
             stop,
-        )?;
-        Ok(match outcome {
-            ExecutorOutcome::Finished { summary, .. } => read_verdict(&summary, &marker),
-            ExecutorOutcome::Unavailable(reason) => Verdict::Unavailable(reason),
-        })
+        )
     }
 }
 

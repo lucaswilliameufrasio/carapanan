@@ -117,6 +117,9 @@ struct Script {
     prompts: Rc<RefCell<Vec<Prompt>>>,
     reviews: Rc<RefCell<Vec<String>>>,
     tests: Rc<RefCell<Vec<String>>>,
+    leads: Rc<RefCell<Vec<String>>>,
+    /// Empty means the lead says to go on.
+    lead_verdicts: Rc<RefCell<VecDeque<Verdict>>>,
     /// Empty means the tester approves.
     test_verdicts: Rc<RefCell<VecDeque<Verdict>>>,
 }
@@ -134,6 +137,23 @@ impl Script {
 impl Agents for Script {
     fn ready(&self) -> Result<(), CoordinatorError> {
         Ok(())
+    }
+
+    fn lead(
+        &self,
+        role: &Role,
+        prompt: &str,
+        _worktree: &Path,
+        _evidence: &Path,
+        _stop: &AtomicBool,
+    ) -> Result<Verdict, CoordinatorError> {
+        assert!(prompt.contains(&role.instructions));
+        self.leads.borrow_mut().push(prompt.into());
+        Ok(self
+            .lead_verdicts
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Verdict::Approved("Edit value.txt.".into())))
     }
 
     fn build(
@@ -478,4 +498,49 @@ fn agents_can_be_edited_removed_and_added_between_tasks() {
         coordinator.run_next(&RUNNING).unwrap(),
         Step::Paused { reason, .. } if reason.contains("stage: build")
     ));
+}
+
+#[test]
+fn the_lead_plans_follows_up_and_can_stop_the_task() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", CHECK);
+    fixture.approve(id);
+    let wrong: &[Write] = &[("value.txt", "wrong\n")];
+    let agents = Script::new(&[wrong, wrong], &[]);
+    agents.lead_verdicts.borrow_mut().extend([
+        Verdict::Approved("the plan".into()),
+        Verdict::Approved("write new instead".into()),
+        Verdict::Rejected("the check itself is broken".into()),
+    ]);
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::NeedsOperator)
+    );
+    let prompts = agents.prompts.borrow();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[0].0.contains("the plan"));
+    assert!(prompts[1].0.contains("the plan") && prompts[1].0.contains("write new instead"));
+    // The follow-up sees the failed work, not only the complaint.
+    assert!(agents.leads.borrow()[1].contains("+wrong"));
+    let note = coordinator.store().get(id).unwrap().note.unwrap();
+    assert!(note.contains("the check itself is broken"));
+}
+
+#[test]
+fn a_card_that_is_not_ready_never_reaches_the_builder() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", CHECK);
+    fixture.approve(id);
+    let agents = Script::new(&[NEW], &[approved()]);
+    agents
+        .lead_verdicts
+        .borrow_mut()
+        .push_back(Verdict::Rejected("split it in two".into()));
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::NeedsOperator)
+    );
+    assert!(agents.prompts.borrow().is_empty());
 }

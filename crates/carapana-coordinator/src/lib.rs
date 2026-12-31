@@ -15,7 +15,7 @@ pub use agent::{
     Agents, ClaudeExecutor, ExecutorOutcome, ExternalAgents, OpenCodeReviewer, Verdict,
 };
 pub use report::summary_markdown;
-pub use role::{Role, Stage, load_roles};
+pub use role::{Role, Stage, load_roles, restore_default_roles};
 pub use runner::{Coordinator, Limits, Step};
 pub use store::{NewTask, Store, Task, TaskEvent, TaskState};
 

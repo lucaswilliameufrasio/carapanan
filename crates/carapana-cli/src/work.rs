@@ -1,6 +1,6 @@
 use carapana_coordinator::{
     ClaudeExecutor, Coordinator, ExternalAgents, Limits, NewTask, OpenCodeReviewer, Step, Store,
-    Task, TaskState, load_roles, summary_markdown,
+    Task, TaskState, load_roles, restore_default_roles, summary_markdown,
 };
 use carapana_storage::user_data_directory;
 use clap::{Args, Subcommand};
@@ -29,7 +29,11 @@ pub(crate) enum WorkCommands {
     /// Show one task, including where its evidence is.
     Show { id: i64 },
     /// List the agents and the documents that define them. Edit, remove or add documents freely.
-    Agents,
+    Agents {
+        /// Write back the default agents that are missing.
+        #[arg(long)]
+        restore: bool,
+    },
     /// Work on approved tasks, one at a time.
     Run(RunTasks),
     /// Send a task that needed you back to the agent, optionally with guidance.
@@ -172,8 +176,11 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
                     .display()
             );
         }
-        WorkCommands::Agents => {
+        WorkCommands::Agents { restore } => {
             let directory = data.join("agents");
+            if restore {
+                restore_default_roles(&directory)?;
+            }
             for role in load_roles(&directory)? {
                 let model = role
                     .model
