@@ -544,3 +544,46 @@ fn a_card_that_is_not_ready_never_reaches_the_builder() {
     );
     assert!(agents.prompts.borrow().is_empty());
 }
+
+#[test]
+fn the_lead_hears_about_a_broken_base_before_anyone_builds() {
+    let fixture = Fixture::new();
+    // Leaves a file behind, as a careless check would.
+    let broken = fixture.propose("A", "touch left-behind; echo missing-tool; false");
+    fixture.approve(broken);
+    let agents = Script::new(&[NEW, NEW], &[approved(), approved()]);
+    agents
+        .lead_verdicts
+        .borrow_mut()
+        .push_back(Verdict::Rejected("install the tool".into()));
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(broken, TaskState::NeedsOperator)
+    );
+    assert!(agents.leads.borrow()[0].contains("missing-tool"));
+    assert!(agents.prompts.borrow().is_empty());
+    let worktree = coordinator.store().get(broken).unwrap().worktree.unwrap();
+    assert!(!worktree.join("left-behind").exists());
+
+    // A clean base is checked once and shared by the tasks that start from it.
+    let clean = "test -e value.txt";
+    for key in ["B", "C"] {
+        let id = fixture.propose(key, clean);
+        fixture.approve(id);
+        assert_eq!(
+            coordinator.run_next(&RUNNING).unwrap(),
+            finished(id, TaskState::Verified)
+        );
+    }
+    assert!(!agents.leads.borrow()[1].contains("before any change"));
+    let results: Vec<String> = coordinator
+        .store()
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "base")
+        .map(|event| event.detail)
+        .collect();
+    assert_eq!(results, ["fails", "passes", "already known to pass"]);
+}

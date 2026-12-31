@@ -2,7 +2,7 @@
 
 - ID: coordenador-continuo
 - Responsável: agente desta execução; operador para o piloto
-- Atualizado: 2026-12-31, revisão 5
+- Atualizado: 2026-12-31, revisão 6
 - Estado: parcial
 - Checkout: `feat/coordenador-continuo`, a partir de `c1a3617`
 
@@ -20,6 +20,7 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Teste real de tela: o testador abriu o navegador, guardou prints em três tamanhos e aprovou.
 - [x] Tech lead que planeja, acompanha falhas e pode parar a tarefa.
 - [x] Product owner e suporte que propõem tarefas (PD-70), testados com relatos fictícios.
+- [x] Checagens na base antes da execução, para achar ambiente quebrado sem gastar cota.
 - [ ] Escala de agentes por card.
 - [ ] Abrir uma PR real: o código existe e não foi exercitado.
 - [ ] Primeira tarefa no repositório do piloto.

@@ -1681,6 +1681,8 @@ reabrir; não antecipa o Delivery 10, não autoriza implementação e não alter
 - Quem escreve não revisa. Revisor e testador não recebem o resumo nem o nome de quem escreveu.
 - O testador roda em sessão própria. O que ele alterar na worktree é descartado.
 - Sem revisor ou sem testador a tarefa ainda pode terminar, e o relatório diz o que faltou.
+- As checagens rodam na base antes da execução, quando há tech lead. Se algo já falha, ela decide se
+  é o próprio card ou um ambiente quebrado. Base limpa vale para as tarefas seguintes do mesmo commit.
 - A tech lead só lê. Ela transforma o card em plano e critérios antes da execução, e depois de cada
   falha decide se vale outra tentativa ou se o operador precisa entrar. O pedido aprovado vale mais
   que o plano dela.
