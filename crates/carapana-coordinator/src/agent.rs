@@ -169,7 +169,10 @@ impl ClaudeExecutor {
                 "--no-chrome",
             ])
             .arg("--settings")
-            .arg(settings.to_string());
+            .arg(settings.to_string())
+            // A background command that ends after the answer makes the agent speak again, and that
+            // last message would replace the full report.
+            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
         if let Some(model) = &role.model {
             command.args(["--model", model]);
         }

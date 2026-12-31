@@ -892,7 +892,9 @@ fn build_prompt(role: &Role, task: &Task, plan: Option<&str>, feedback: Option<&
          - Add or update tests for the behavior you change.\n\
          - If the task cannot be done as described, change nothing and explain why.\n\n\
          These checks run afterwards, without network:\n\n{checks}\n\
-         Finish with a short summary of what changed and what you could not verify.\n",
+         Finish with a short summary, in the language of the task, of everything the task changed \
+         and what you could not verify. It becomes the pull request description, so after a \
+         correction describe the whole change again, not only the correction.\n",
         role.instructions,
         assignment(task, plan)
     );
@@ -942,7 +944,9 @@ fn test_prompt(role: &Role, task: &Task, plan: Option<&str>, base: &str) -> Stri
          - Save evidence in the directory named by `$CARAPANA_EVIDENCE`, with short file names.\n\
          - Use only made-up data.\n\
          - Never claim you ran something you did not. If the program cannot run here, say why and \
-           reject.\n\n\
+           reject.\n\
+         - Report problems that already existed too, under their own heading. They do not justify \
+           a rejection.\n\n\
          Before the verdict, write a short list: each requested behavior, what you did, what \
          happened, and the evidence file. A verdict without this list is discarded.\n\n\
          # Request\n\n{}\n",
