@@ -345,8 +345,10 @@ with tempfile.TemporaryDirectory(prefix="c-", dir=temporary_root) as temporary:
                 read_until(lambda data: b"empty" in visible_text(data[start:]) and b"sequence 3" in visible_text(data[start:]))
             else:
                 os.write(master, b"n")
+                wait_for_quiet()
             if paged_resize:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                wait_for_quiet()
             start = len(output)
             os.write(master, b"\x1b")
             read_until(lambda data: b"Sessions" in visible_text(data[start:]))
