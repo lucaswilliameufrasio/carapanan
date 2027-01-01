@@ -1,7 +1,7 @@
 //! Drawing. Everything shown passes through [`clean`], because a model or a tool may have written it.
 
 use super::{App, Panel};
-use carapana_coordinator::ChatMode;
+use carapana_coordinator::{ChatMode, EntryKind, Quota, ToolState};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -14,75 +14,52 @@ use unicode_segmentation::UnicodeSegmentation;
 const TOOL_PREVIEW: usize = 90;
 const HIDDEN: &str = "[conteúdo protegido]";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ToolState {
-    Running,
-    Done,
-    Failed,
-    Stopped,
-}
-
+/// The lines of one block of the conversation, kept until it changes.
 #[derive(Debug)]
-pub(super) enum EntryKind {
-    User(String),
-    Answer {
-        text: String,
-        /// More text may still arrive.
-        open: bool,
-    },
-    Tool {
-        id: String,
-        name: String,
-        detail: String,
-        output: String,
-        state: ToolState,
-    },
-    Notice(String),
-}
-
-/// One block of the conversation, with its lines kept until it changes.
-#[derive(Debug)]
-pub(super) struct Entry {
-    pub(super) kind: EntryKind,
-    drawn: Option<Drawn>,
-}
-
-#[derive(Debug)]
-struct Drawn {
+pub(super) struct Drawn {
+    version: u64,
     width: u16,
     expanded: bool,
     lines: Vec<Line<'static>>,
     rows: usize,
 }
 
-impl Entry {
-    pub(super) fn new(kind: EntryKind) -> Self {
-        Self { kind, drawn: None }
-    }
-
-    pub(super) fn changed(&mut self) {
-        self.drawn = None;
-    }
-
-    fn prepare(&mut self, width: u16, expanded: bool, close: bool, colors: &Colors) -> usize {
-        if let Some(drawn) = &self.drawn
-            && (drawn.width, drawn.expanded) == (width, expanded)
+/// Bring the kept lines up to date and say how many rows all of them take.
+fn prepare(app: &mut App, width: u16, colors: &Colors) -> usize {
+    app.drawn.truncate(app.talk.entries.len());
+    let mut total = 0;
+    let mut after_tool = false;
+    for (index, entry) in app.talk.entries.iter().enumerate() {
+        let tool = matches!(entry.kind, EntryKind::Tool { .. });
+        // Actions in a row stay together.
+        let close = tool && after_tool;
+        after_tool = tool;
+        let current = (entry.version, width, app.expanded);
+        if let Some(drawn) = app.drawn.get(index)
+            && (drawn.version, drawn.width, drawn.expanded) == current
         {
-            return drawn.rows;
+            total += drawn.rows;
+            continue;
         }
-        let mut lines = entry_lines(&self.kind, expanded, colors);
+        let mut lines = entry_lines(&entry.kind, app.expanded, colors);
         if !close {
             lines.insert(0, Line::default());
         }
         let rows = wrapped(lines.clone()).line_count(width);
-        self.drawn = Some(Drawn {
+        total += rows;
+        let drawn = Drawn {
+            version: entry.version,
             width,
-            expanded,
+            expanded: app.expanded,
             lines,
             rows,
-        });
-        rows
+        };
+        match app.drawn.get_mut(index) {
+            Some(old) => *old = drawn,
+            None => app.drawn.push(drawn),
+        }
     }
+    total
 }
 
 struct Colors {
@@ -277,6 +254,7 @@ pub(super) fn mode_name(mode: ChatMode) -> &'static str {
 }
 
 pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
+    app.follow_request();
     let colors = Colors::new(app.plain);
     let area = frame.area();
     if area.width < 40 || area.height < 12 {
@@ -290,9 +268,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let limit = usize::from(area.height / 3).max(1);
     let hidden = (row + 1).saturating_sub(limit);
     let visible: Vec<Line<'static>> = input.into_iter().skip(hidden).take(limit).collect();
-    let asking = !app.permissions.is_empty();
+    let asking = !app.talk.permissions.is_empty();
     let input_height = visible.len() as u16 + 2;
-    let bottom = if let Some(permission) = app.permissions.front() {
+    let bottom = if let Some(permission) = app.talk.permissions.front() {
         let rows =
             wrapped(permission_lines(&permission.detail, &colors)).line_count(area.width - 2);
         // Two borders, the line that says there is more, and the two choices.
@@ -305,7 +283,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
     let queue_rows = if asking {
         0
     } else {
-        app.queue.len().min(3) as u16
+        app.talk.queue.len().min(3) as u16
     };
     let [header, body, queue, bottom, status, hints] = Layout::vertical([
         Constraint::Length(1),
@@ -333,18 +311,19 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
     draw_conversation(frame, body, app, &colors);
     frame.render_widget(
         Paragraph::new(
-            app.queue
+            app.talk
+                .queue
                 .iter()
                 .take(usize::from(queue_rows))
                 .enumerate()
-                .map(|(index, text)| {
-                    let more = app.queue.len().saturating_sub(3);
+                .map(|(index, message)| {
+                    let more = app.talk.queue.len().saturating_sub(3);
                     let more = if index == 2 && more > 0 {
                         format!(" (+{more})")
                     } else {
                         String::new()
                     };
-                    let first = clean(text.lines().next().unwrap_or_default());
+                    let first = clean(message.text.lines().next().unwrap_or_default());
                     Line::styled(
                         format!("  na fila {}{more}: {first}", index + 1),
                         colors.muted,
@@ -357,7 +336,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
     if asking {
         draw_permission(frame, bottom, app, &colors);
     } else {
-        let border = if app.busy {
+        let border = if app.talk.busy {
             colors.muted
         } else {
             colors.accent
@@ -382,7 +361,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
         "Ctrl+C de novo para sair"
     } else if asking {
         "1 permitir · 2 negar · Enter confirma · Esc nega e para"
-    } else if app.busy {
+    } else if app.talk.busy {
         "Enter põe na fila · /agora envia já · Esc para · Ctrl+O detalhes"
     } else {
         "Enter envia · Ctrl+J nova linha · Shift+Tab modo · Ctrl+O detalhes · /ajuda"
@@ -394,7 +373,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut App) {
 }
 
 fn draw_conversation(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &Colors) {
-    if app.entries.is_empty() {
+    if app.talk.entries.is_empty() {
         frame.render_widget(
             wrapped(vec![
                 Line::default(),
@@ -408,14 +387,7 @@ fn draw_conversation(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &
         );
         return;
     }
-    let mut total = 0;
-    let mut after_tool = false;
-    for entry in &mut app.entries {
-        let tool = matches!(entry.kind, EntryKind::Tool { .. });
-        // Actions in a row stay together.
-        total += entry.prepare(area.width, app.expanded, tool && after_tool, colors);
-        after_tool = tool;
-    }
+    let total = prepare(app, area.width, colors);
     let height = usize::from(area.height);
     app.scroll = app.scroll.min(total.saturating_sub(height));
     let top = total.saturating_sub(height + app.scroll);
@@ -423,7 +395,7 @@ fn draw_conversation(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &
     let mut skipped = 0;
     let mut lines = Vec::new();
     let mut rows = 0;
-    for drawn in app.entries.iter().filter_map(|entry| entry.drawn.as_ref()) {
+    for drawn in &app.drawn {
         if lines.is_empty() && above + drawn.rows <= top {
             above += drawn.rows;
             continue;
@@ -442,7 +414,7 @@ fn draw_conversation(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &
 }
 
 fn draw_permission(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &Colors) {
-    let Some(permission) = app.permissions.front() else {
+    let Some(permission) = app.talk.permissions.front() else {
         return;
     };
     let title = if permission.tool == "ExitPlanMode" {
@@ -496,26 +468,30 @@ fn draw_permission(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &Co
 }
 
 fn draw_status(frame: &mut Frame<'_>, area: Rect, app: &App, colors: &Colors) {
-    let (state, style) = if !app.permissions.is_empty() {
+    let (state, style) = if !app.talk.permissions.is_empty() {
         ("Aguardando você", colors.attention)
-    } else if app.busy {
+    } else if app.talk.busy {
         ("Trabalhando", colors.accent)
-    } else if app.held {
+    } else if app.talk.held {
         ("Fila parada", colors.attention)
     } else {
         ("Pronto", colors.good)
     };
-    let mut parts = vec![format!(" · {}", mode_name(app.mode))];
-    if !app.model.is_empty() {
-        parts.push(clean(&app.model));
+    let mut parts = vec![format!(" · {}", mode_name(app.talk.mode))];
+    if !app.talk.model.is_empty() {
+        parts.push(clean(&app.talk.model));
     }
-    parts.extend(app.effort.clone());
-    if let Some((five_hours, seven_days)) = app.quota {
+    parts.extend(app.talk.effort.clone());
+    if let Some(Quota {
+        five_hours,
+        seven_days,
+    }) = app.talk.quota
+    {
         parts.push(format!(
             "plano {five_hours}% em 5h, {seven_days}% na semana"
         ));
     }
-    if app.proposing {
+    if app.talk.proposing {
         parts.push("propondo cards".into());
     }
     frame.render_widget(
@@ -625,7 +601,8 @@ fn draw_panel(frame: &mut Frame<'_>, body: Rect, app: &mut App, colors: &Colors)
         ),
         Panel::Models(row) => (
             " Modelo · Enter escolhe · Esc fecha ",
-            app.models
+            app.talk
+                .models
                 .iter()
                 .map(|model| format!("{}  {}", model.name, model.description))
                 .collect(),
@@ -635,7 +612,7 @@ fn draw_panel(frame: &mut Frame<'_>, body: Rect, app: &mut App, colors: &Colors)
             let row = *row;
             (
                 " Esforço · Enter escolhe · Esc fecha ",
-                app.efforts().to_vec(),
+                app.talk.efforts().to_vec(),
                 row,
             )
         }
@@ -652,9 +629,10 @@ fn draw_panel(frame: &mut Frame<'_>, body: Rect, app: &mut App, colors: &Colors)
         ),
         Panel::Queue(row) => (
             " Fila · Enter edita · d remove · - sobe · + desce · Esc fecha ",
-            app.queue
+            app.talk
+                .queue
                 .iter()
-                .map(|text| text.lines().next().unwrap_or_default().to_owned())
+                .map(|message| message.text.lines().next().unwrap_or_default().to_owned())
                 .collect::<Vec<_>>(),
             *row,
         ),

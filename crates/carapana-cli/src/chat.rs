@@ -2,10 +2,7 @@
 
 mod view;
 
-use carapana_coordinator::{
-    Chat, ChatEvent, ChatMode, ChatOptions, ClaudeChat, ClaudeExecutor, Model, Permission, Role,
-    SlashCommand, Stage, Store, TaskState, ask, load_roles, session_history, workspace_changes,
-};
+use carapana_coordinator::{Chat, ChatMode, Conversation, Home, Opening, Permission, Store, Talk};
 use carapana_storage::user_data_directory;
 use clap::Args;
 use crossterm::{
@@ -16,7 +13,6 @@ use crossterm::{
     execute,
 };
 use std::{
-    collections::VecDeque,
     env,
     error::Error,
     io::{self, IsTerminal, Write},
@@ -24,15 +20,12 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
     },
-    thread,
     time::Duration,
 };
-use view::{Entry, EntryKind, ToolState};
+use view::Drawn;
 
 const PAGE: usize = 10;
-const MAX_CARD_MESSAGE_BYTES: usize = 90 * 1024;
 
 #[derive(Args)]
 pub(crate) struct ChatArgs {
@@ -55,19 +48,12 @@ pub(crate) struct ChatArgs {
     model: Option<String>,
 }
 
-/// What the screen asks the outside world to do.
+/// What the screen asks that the conversation itself does not do.
 #[derive(Debug, PartialEq)]
 enum Action {
-    Send(String),
-    Answer(Permission, bool),
-    Interrupt,
-    Mode(ChatMode),
-    Model(String),
-    Effort(String),
-    /// Start again, in a new session or in a saved one.
+    /// Leave for a saved conversation or for a new one.
     Open(Option<Chat>),
     ShowChanges,
-    ProposeCard(String),
     Quit,
 }
 
@@ -164,32 +150,21 @@ const COMMANDS: [(&str, &str); 13] = [
     ("sair", "Fecha o chat"),
 ];
 
+/// What the terminal adds to a conversation: the draft, the panels and the position.
 struct App {
     place: String,
     agent: Option<String>,
-    entries: Vec<Entry>,
+    talk: Talk,
     input: Input,
     /// Messages already sent, for the up arrow.
     sent: Vec<String>,
     recalled: Option<usize>,
-    queue: VecDeque<String>,
-    /// The queue waits for the operator.
-    held: bool,
-    busy: bool,
-    /// A message that replaces what the agent was doing.
-    urgent: Option<String>,
-    permissions: VecDeque<Permission>,
+    /// The request the choice below is about.
+    asked: Option<String>,
     /// Nothing is selected when a request appears, so a key typed before it cannot decide.
     choice: Option<bool>,
     permission_scroll: usize,
-    mode: ChatMode,
-    model: String,
-    effort: Option<String>,
-    models: Vec<Model>,
-    commands: Vec<SlashCommand>,
-    quota: Option<(u8, u8)>,
     chats: Vec<Chat>,
-    session: Option<String>,
     panel: Panel,
     palette_row: usize,
     palette_closed: bool,
@@ -197,8 +172,8 @@ struct App {
     /// Rows above the end of the conversation.
     scroll: usize,
     quit_armed: bool,
-    proposing: bool,
     plain: bool,
+    drawn: Vec<Drawn>,
     actions: Vec<Action>,
 }
 
@@ -207,236 +182,45 @@ impl App {
         Self {
             place,
             agent,
-            entries: Vec::new(),
+            talk: Talk::default(),
             input: Input::default(),
             sent: Vec::new(),
             recalled: None,
-            queue: VecDeque::new(),
-            held: false,
-            busy: false,
-            urgent: None,
-            permissions: VecDeque::new(),
+            asked: None,
             choice: None,
             permission_scroll: 0,
-            mode: ChatMode::default(),
-            model: String::new(),
-            effort: None,
-            models: Vec::new(),
-            commands: Vec::new(),
-            quota: None,
             chats: Vec::new(),
-            session: None,
             panel: Panel::None,
             palette_row: 0,
             palette_closed: false,
             expanded: false,
             scroll: 0,
             quit_armed: false,
-            proposing: false,
             plain: env::var_os("NO_COLOR").is_some(),
+            drawn: Vec::new(),
             actions: Vec::new(),
         }
     }
 
-    fn push(&mut self, kind: EntryKind) {
-        self.entries.push(Entry::new(kind));
-    }
-
-    fn notice(&mut self, text: impl Into<String>) {
-        self.push(EntryKind::Notice(text.into()));
-    }
-
-    fn apply(&mut self, event: ChatEvent) {
-        match event {
-            ChatEvent::Ready { models, commands } => {
-                self.models = models;
-                self.commands = commands;
-            }
-            ChatEvent::Session { id, model } => {
-                self.session = Some(id);
-                self.model = model;
-            }
-            ChatEvent::Mode(mode) => self.mode = mode,
-            ChatEvent::Model(model) => self.model = model,
-            ChatEvent::User(text) => self.push(EntryKind::User(text)),
-            ChatEvent::Text(text) => {
-                if let Some(Entry {
-                    kind: EntryKind::Answer { text: answer, open },
-                    ..
-                }) = self.entries.last_mut()
-                    && *open
-                {
-                    answer.push_str(&text);
-                    if let Some(entry) = self.entries.last_mut() {
-                        entry.changed();
-                    }
-                } else {
-                    self.push(EntryKind::Answer { text, open: true });
-                }
-            }
-            ChatEvent::TextEnded => self.close_answer(),
-            ChatEvent::Tool { id, name, detail } => {
-                self.close_answer();
-                self.push(EntryKind::Tool {
-                    id,
-                    name,
-                    detail,
-                    output: String::new(),
-                    state: ToolState::Running,
-                });
-            }
-            ChatEvent::ToolEnded { id, failed, output } => {
-                for entry in self.entries.iter_mut().rev() {
-                    if let EntryKind::Tool {
-                        id: tool,
-                        output: shown,
-                        state,
-                        ..
-                    } = &mut entry.kind
-                        && *tool == id
-                    {
-                        *shown = output;
-                        *state = if failed {
-                            ToolState::Failed
-                        } else {
-                            ToolState::Done
-                        };
-                        entry.changed();
-                        break;
-                    }
-                }
-            }
-            ChatEvent::Permission(permission) => {
-                if self.permissions.is_empty() {
-                    self.choice = None;
-                    self.permission_scroll = 0;
-                }
-                self.permissions.push_back(permission);
-            }
-            ChatEvent::PermissionWithdrawn(id) => {
-                let front = self
-                    .permissions
-                    .front()
-                    .is_some_and(|permission| permission.is_withdrawn_by(&id));
-                self.permissions
-                    .retain(|permission| !permission.is_withdrawn_by(&id));
-                if front {
-                    self.choice = None;
-                    self.permission_scroll = 0;
-                }
-            }
-            ChatEvent::Quota {
-                five_hours,
-                seven_days,
-            } => self.quota = Some((five_hours, seven_days)),
-            ChatEvent::TurnEnded { interrupted, error } => self.end_turn(interrupted, error),
-            ChatEvent::Refused(reason) => {
-                self.notice(format!("O Claude Code recusou: {reason}"));
-            }
-            ChatEvent::Closed(reason) => {
-                self.stop_everything();
-                self.notice(format!(
-                    "O Claude Code fechou. A próxima mensagem abre a conversa de novo. {reason}"
-                ));
-            }
-        }
-    }
-
-    fn close_answer(&mut self) {
-        if let Some(Entry {
-            kind: EntryKind::Answer { open, .. },
-            ..
-        }) = self.entries.last_mut()
-        {
-            *open = false;
-        }
-    }
-
-    fn stop_tools(&mut self) {
-        for entry in &mut self.entries {
-            if let EntryKind::Tool { state, .. } = &mut entry.kind
-                && *state == ToolState::Running
-            {
-                *state = ToolState::Stopped;
-                entry.changed();
-            }
-        }
-    }
-
-    /// The process is gone: nothing it asked for is still waiting.
-    fn stop_everything(&mut self) {
-        self.close_answer();
-        self.stop_tools();
-        self.busy = false;
-        self.permissions.clear();
-        self.choice = None;
-        if let Some(text) = self.urgent.take() {
-            self.queue.push_front(text);
-        }
-        self.held = !self.queue.is_empty();
-    }
-
-    fn end_turn(&mut self, interrupted: bool, error: Option<String>) {
-        self.close_answer();
-        self.stop_tools();
-        self.busy = false;
-        if let Some(text) = self.urgent.take() {
-            self.send(text);
-            return;
-        }
-        if let Some(error) = error {
-            self.notice(format!("O Claude Code parou: {error}"));
-            self.hold_queue();
-        } else if interrupted {
-            self.notice("Interrompido.");
-            self.hold_queue();
-        } else if !self.held
-            && let Some(text) = self.queue.pop_front()
-        {
-            self.send(text);
-        }
-    }
-
-    fn hold_queue(&mut self) {
-        if !self.queue.is_empty() {
-            self.held = true;
-            self.notice(format!(
-                "{} na fila, parada. /retomar solta a fila.",
-                self.queue.len()
-            ));
-        }
-    }
-
-    fn send(&mut self, text: String) {
-        self.push(EntryKind::User(text.clone()));
-        self.busy = true;
-        self.scroll = 0;
-        self.actions.push(Action::Send(text));
-    }
-
-    fn interrupt(&mut self) {
-        // A request left open would keep the agent waiting for it.
-        while let Some(permission) = self.permissions.pop_front() {
-            self.actions.push(Action::Answer(permission, false));
-        }
-        self.choice = None;
-        if self.busy {
-            self.actions.push(Action::Interrupt);
+    /// A choice made for one request never answers the next one.
+    fn follow_request(&mut self) {
+        let current = self.talk.permissions.front().map(Permission::id);
+        if current != self.asked.as_deref() {
+            self.asked = current.map(str::to_owned);
+            self.choice = None;
+            self.permission_scroll = 0;
         }
     }
 
     fn submit(&mut self) {
         let text = self.input.text.trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        if carapana_storage::release_is_restricted(text.as_bytes()) {
-            self.notice("A mensagem parece ter uma credencial. Tire antes de enviar.");
+        if text.is_empty() || !self.talk.accepts(&text) {
             return;
         }
         self.input.take();
         self.recalled = None;
         self.palette_closed = false;
+        self.scroll = 0;
         if self.sent.last() != Some(&text) {
             self.sent.push(text.clone());
         }
@@ -449,129 +233,39 @@ impl App {
                 return;
             }
         }
-        if self.busy {
-            self.queue.push_back(text);
-        } else {
-            self.send(text);
-        }
+        self.talk.send(&text);
     }
 
     fn run_command(&mut self, name: &str, rest: &str) {
         match name {
-            "agora" if rest.is_empty() => self.notice("Escreva a mensagem depois de /agora."),
-            "agora" if self.busy => {
-                if let Some(previous) = self.urgent.replace(rest.to_owned()) {
-                    self.queue.push_front(previous);
-                }
-                self.interrupt();
+            "agora" if rest.is_empty() => {
+                self.talk.notice("Escreva a mensagem depois de /agora.");
             }
-            "agora" => self.send(rest.to_owned()),
+            "agora" => self.talk.send_now(rest),
             "ajuda" => self.panel = Panel::Help,
-            "card" if self.proposing => self.notice("Já estou propondo cards desta conversa."),
-            "card" => match self.conversation() {
-                Some(text) => {
-                    self.proposing = true;
-                    self.notice("Dona Zuzu está lendo a conversa para propor cards.");
-                    self.actions.push(Action::ProposeCard(text));
-                }
-                None => self.notice("Ainda não há conversa para virar card."),
-            },
-            "esforco" => {
-                if self.efforts().is_empty() {
-                    self.notice("Este modelo não tem escolha de esforço.");
-                } else {
-                    self.panel = Panel::Efforts(0);
-                }
+            "card" => self.talk.propose_cards(),
+            "esforco" if self.talk.efforts().is_empty() => {
+                self.talk.notice("Este modelo não tem escolha de esforço.");
             }
+            "esforco" => self.panel = Panel::Efforts(0),
             "fila" => self.panel = Panel::Queue(0),
             "modelo" => self.panel = Panel::Models(0),
             "modo" => self.next_mode(),
             "mudancas" => self.actions.push(Action::ShowChanges),
-            "nova" if !self.may_leave() => {}
             "nova" => self.actions.push(Action::Open(None)),
-            "pausar" => {
-                self.held = true;
-                self.interrupt();
-                self.notice("Pausado. /retomar continua com a fila.");
-            }
-            "retomar" => {
-                self.held = false;
-                if self.busy {
-                    return;
-                }
-                match self.queue.pop_front() {
-                    Some(text) => self.send(text),
-                    None => self.notice("A fila está vazia. Escreva para continuar."),
-                }
-            }
+            "pausar" => self.talk.pause(),
+            "retomar" => self.talk.resume(),
             "sessoes" => self.panel = Panel::Chats(0),
             _ => self.actions.push(Action::Quit),
         }
     }
 
-    /// Another conversation would take the agent and the queue away.
-    fn may_leave(&mut self) -> bool {
-        if self.busy {
-            self.notice("Pare o agente com Esc antes de trocar de conversa.");
-        } else if !self.queue.is_empty() {
-            self.notice(
-                "Há mensagens na fila. Envie com /retomar ou remova em /fila antes de trocar.",
-            );
-        } else {
-            return true;
-        }
-        false
-    }
-
-    /// A message that never left goes back to the queue instead of looking sent.
-    fn not_sent(&mut self, text: String) {
-        if let Some(Entry {
-            kind: EntryKind::User(shown),
-            ..
-        }) = self.entries.last()
-            && *shown == text
-        {
-            self.entries.pop();
-        }
-        self.queue.push_front(text);
-    }
-
-    /// The efforts of the model in use. Before its name is known, the first model stands for it.
-    fn efforts(&self) -> &[String] {
-        self.models
-            .iter()
-            .find(|model| model.resolved == self.model || model.value == self.model)
-            .or(self.models.first())
-            .map_or(&[], |model| model.efforts.as_slice())
-    }
-
     fn next_mode(&mut self) {
-        self.mode = match self.mode {
+        self.talk.set_mode(match self.talk.mode {
             ChatMode::Plan => ChatMode::Ask,
             ChatMode::Ask => ChatMode::Edit,
             ChatMode::Edit => ChatMode::Plan,
-        };
-        self.actions.push(Action::Mode(self.mode));
-    }
-
-    /// The end of what both sides said, without tool output.
-    fn conversation(&self) -> Option<String> {
-        let mut parts = Vec::new();
-        let mut size = 0;
-        for entry in self.entries.iter().rev() {
-            let part = match &entry.kind {
-                EntryKind::User(text) => format!("Operator: {text}"),
-                EntryKind::Answer { text, .. } => format!("Agent: {text}"),
-                _ => continue,
-            };
-            size += part.len() + 2;
-            if size > MAX_CARD_MESSAGE_BYTES {
-                break;
-            }
-            parts.push(part);
-        }
-        parts.reverse();
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
+        });
     }
 
     /// Commands that match what was typed, while the name is still being typed.
@@ -586,6 +280,7 @@ impl App {
             .iter()
             .map(|(name, description)| ((*name).to_owned(), (*description).to_owned()));
         let claude = self
+            .talk
             .commands
             .iter()
             .map(|command| (command.name.clone(), command.description.clone()));
@@ -606,8 +301,8 @@ impl App {
         }
         let armed = std::mem::take(&mut self.quit_armed);
         if control && key.code == KeyCode::Char('c') {
-            if self.busy {
-                self.interrupt();
+            if self.talk.busy {
+                self.talk.interrupt();
             } else if !self.input.text.is_empty() {
                 self.input.take();
             } else if armed {
@@ -617,7 +312,8 @@ impl App {
             }
             return;
         }
-        if !self.permissions.is_empty() {
+        self.follow_request();
+        if !self.talk.permissions.is_empty() {
             self.permission_key(key);
             return;
         }
@@ -674,7 +370,7 @@ impl App {
                 self.input.insert("\n");
             }
             KeyCode::Enter => self.submit(),
-            KeyCode::Esc => self.interrupt(),
+            KeyCode::Esc => self.talk.interrupt(),
             KeyCode::BackTab => self.next_mode(),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(PAGE),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(PAGE),
@@ -763,13 +459,10 @@ impl App {
                 self.permission_scroll = self.permission_scroll.saturating_sub(PAGE);
             }
             KeyCode::PageDown => self.permission_scroll += PAGE,
-            KeyCode::Esc => self.interrupt(),
+            KeyCode::Esc => self.talk.interrupt(),
             KeyCode::Enter => {
-                if let Some(allow) = self.choice.take()
-                    && let Some(permission) = self.permissions.pop_front()
-                {
-                    self.permission_scroll = 0;
-                    self.actions.push(Action::Answer(permission, allow));
+                if let (Some(allow), Some(id)) = (self.choice.take(), &self.asked) {
+                    self.talk.answer(id, allow);
                 }
             }
             _ => {}
@@ -781,12 +474,12 @@ impl App {
             self.panel = Panel::None;
             return;
         }
-        let efforts = self.efforts().to_vec();
+        let efforts = self.talk.efforts().to_vec();
         let length = match &self.panel {
-            Panel::Models(_) => self.models.len(),
+            Panel::Models(_) => self.talk.models.len(),
             Panel::Efforts(_) => efforts.len(),
             Panel::Chats(_) => self.chats.len(),
-            Panel::Queue(_) => self.queue.len(),
+            Panel::Queue(_) => self.talk.queue.len(),
             Panel::None | Panel::Help | Panel::Changes { .. } => 0,
         };
         let row = match &mut self.panel {
@@ -813,280 +506,49 @@ impl App {
             KeyCode::Down => *row = (selected + 1).min(length - 1),
             KeyCode::Enter => match &self.panel {
                 Panel::Models(_) => {
-                    let model = self.models[selected].value.clone();
-                    self.actions.push(Action::Model(model));
+                    let model = self.talk.models[selected].value.clone();
                     self.panel = Panel::None;
-                }
-                Panel::Efforts(_) if self.busy => {
-                    self.panel = Panel::None;
-                    self.notice("Pare o agente com Esc antes de trocar o esforço.");
+                    self.talk.set_model(&model);
                 }
                 Panel::Efforts(_) => {
-                    self.actions.push(Action::Effort(efforts[selected].clone()));
                     self.panel = Panel::None;
+                    self.talk.set_effort(&efforts[selected]);
                 }
                 Panel::Chats(_) => {
                     let chat = self.chats[selected].clone();
                     self.panel = Panel::None;
-                    if self.may_leave() {
-                        self.actions.push(Action::Open(Some(chat)));
-                    }
+                    self.actions.push(Action::Open(Some(chat)));
                 }
                 Panel::Queue(_) => {
+                    self.panel = Panel::None;
                     if !self.input.text.is_empty() {
-                        self.panel = Panel::None;
-                        self.notice("Envie ou apague o rascunho antes de editar a fila.");
-                    } else if let Some(text) = self.queue.remove(selected) {
+                        self.talk
+                            .notice("Envie ou apague o rascunho antes de editar a fila.");
+                    } else if let Some(text) = self.talk.remove_queued(self.talk.queue[selected].id)
+                    {
                         self.input.set(text);
-                        self.panel = Panel::None;
                     }
                 }
                 Panel::None | Panel::Help | Panel::Changes { .. } => {}
             },
-            KeyCode::Char('d') if matches!(self.panel, Panel::Queue(_)) => {
-                self.queue.remove(selected);
-            }
-            KeyCode::Char('-') if matches!(self.panel, Panel::Queue(_)) && selected > 0 => {
-                self.queue.swap(selected, selected - 1);
-                self.panel = Panel::Queue(selected - 1);
-            }
-            KeyCode::Char('+')
-                if matches!(self.panel, Panel::Queue(_)) && selected + 1 < length =>
-            {
-                self.queue.swap(selected, selected + 1);
-                self.panel = Panel::Queue(selected + 1);
+            KeyCode::Char(key) if matches!(self.panel, Panel::Queue(_)) => {
+                let id = self.talk.queue[selected].id;
+                match key {
+                    'd' => {
+                        self.talk.remove_queued(id);
+                    }
+                    '-' if self.talk.move_queued(id, true) => {
+                        self.panel = Panel::Queue(selected - 1);
+                    }
+                    '+' if self.talk.move_queued(id, false) => {
+                        self.panel = Panel::Queue(selected + 1);
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
     }
-}
-
-/// The running conversation and what is needed to open it again.
-struct Session {
-    executor: ClaudeExecutor,
-    options: ChatOptions,
-    chat: Option<ClaudeChat>,
-    store: Store,
-    data: PathBuf,
-    claude_home: PathBuf,
-    agent: Option<String>,
-    title: Option<String>,
-    proposal: Option<Receiver<Result<String, String>>>,
-}
-
-impl Session {
-    fn open(&mut self) -> Result<&mut ClaudeChat, Box<dyn Error>> {
-        if self.chat.is_none() {
-            self.chat = Some(ClaudeChat::start(&self.executor, &self.options)?);
-        }
-        self.chat.as_mut().ok_or_else(|| "no conversation".into())
-    }
-
-    fn receive(&mut self, app: &mut App) -> Result<bool, Box<dyn Error>> {
-        let mut changed = false;
-        while let Some(event) = self.chat.as_ref().and_then(ClaudeChat::poll) {
-            changed = true;
-            match &event {
-                ChatEvent::Session { id, .. } => {
-                    self.options.resume = Some(id.clone());
-                    self.remember()?;
-                }
-                // Opening again keeps what the operator chose.
-                ChatEvent::Mode(mode) => self.options.mode = *mode,
-                ChatEvent::Model(model) => self.options.model = Some(model.clone()),
-                ChatEvent::Closed(_) => self.chat = None,
-                _ => {}
-            }
-            app.apply(event);
-        }
-        let result = match self.proposal.as_ref().map(Receiver::try_recv) {
-            Some(Ok(result)) => Some(result),
-            Some(Err(TryRecvError::Disconnected)) => Some(Err("a proposta parou no meio".into())),
-            Some(Err(TryRecvError::Empty)) | None => None,
-        };
-        if let Some(result) = result {
-            changed = true;
-            self.proposal = None;
-            app.proposing = false;
-            app.notice(match result {
-                Ok(text) => text,
-                Err(reason) => format!("Não consegui propor cards: {reason}"),
-            });
-        }
-        Ok(changed)
-    }
-
-    fn remember(&mut self) -> Result<(), Box<dyn Error>> {
-        if let (Some(session), Some(title)) = (&self.options.resume, &self.title) {
-            self.store.save_chat(&Chat {
-                session: session.clone(),
-                workspace: self.options.workspace.clone(),
-                title: title.clone(),
-                agent: self.agent.clone(),
-                updated_at_ms: super::work::now_ms()?,
-            })?;
-        }
-        Ok(())
-    }
-
-    fn act(&mut self, action: Action, app: &mut App) -> Result<(), Box<dyn Error>> {
-        match action {
-            Action::Send(text) => {
-                self.title.get_or_insert_with(|| {
-                    text.lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(80)
-                        .collect()
-                });
-                let sent = self.open().and_then(|chat| Ok(chat.send(&text)?));
-                if let Err(error) = sent {
-                    self.chat = None;
-                    app.not_sent(text);
-                    return Err(error);
-                }
-                self.remember()?;
-            }
-            Action::Answer(permission, allow) => {
-                if let Some(chat) = &mut self.chat {
-                    chat.answer(&permission, allow)?;
-                }
-            }
-            Action::Interrupt => {
-                if let Some(chat) = &mut self.chat {
-                    chat.interrupt()?;
-                }
-            }
-            Action::Mode(mode) => {
-                self.options.mode = mode;
-                if let Some(chat) = &mut self.chat {
-                    chat.set_mode(mode)?;
-                }
-            }
-            Action::Model(model) => {
-                // The name on the screen changes when Claude Code accepts it.
-                self.open()?.set_model(&model)?;
-            }
-            Action::Effort(effort) => {
-                // Claude Code reads the effort only when it starts.
-                self.options.effort = Some(effort.clone());
-                app.effort = Some(effort);
-                self.chat = None;
-                self.open()?;
-            }
-            Action::Open(chat) => {
-                self.chat = None;
-                self.options.resume = chat.as_ref().map(|chat| chat.session.clone());
-                self.title = chat.as_ref().map(|chat| chat.title.clone());
-                app.entries.clear();
-                app.queue.clear();
-                app.held = false;
-                app.scroll = 0;
-                app.session = None;
-                if let Some(chat) = chat {
-                    self.set_agent(chat.agent)?;
-                    app.agent = self.agent.clone();
-                    self.show_history(app);
-                }
-                self.open()?;
-            }
-            Action::ShowChanges => match workspace_changes(&self.options.workspace) {
-                Ok(text) => app.panel = Panel::Changes { text, scroll: 0 },
-                Err(error) => app.notice(format!("Não consegui ler as mudanças: {error}")),
-            },
-            Action::ProposeCard(message) => {
-                let (sender, receiver) = mpsc::channel();
-                self.proposal = Some(receiver);
-                let data = self.data.clone();
-                let workspace = self.options.workspace.clone();
-                let program = self.executor.program.clone();
-                thread::spawn(move || {
-                    let result = propose_cards(&data, &workspace, program, &message);
-                    let _ = sender.send(result.map_err(|error| error.to_string()));
-                });
-            }
-            Action::Quit => {}
-        }
-        Ok(())
-    }
-
-    fn set_agent(&mut self, agent: Option<String>) -> Result<(), Box<dyn Error>> {
-        self.options.instructions = match &agent {
-            Some(id) => Some(find_role(&self.data, id)?.instructions),
-            None => None,
-        };
-        self.agent = agent;
-        Ok(())
-    }
-
-    fn show_history(&self, app: &mut App) {
-        if let Some(session) = &self.options.resume {
-            for event in session_history(&self.claude_home, session) {
-                app.apply(event);
-            }
-            app.close_answer();
-            app.stop_tools();
-        }
-    }
-}
-
-fn find_role(data: &Path, id: &str) -> Result<Role, Box<dyn Error>> {
-    load_roles(&data.join("agents"))?
-        .into_iter()
-        .find(|role| role.id == id)
-        .ok_or_else(|| "no such agent; see `carapanan work agents`".into())
-}
-
-/// Hand the conversation to the first intake agent. The new cards copy the checks of the latest
-/// card of the same repository, because a card without checks has no evidence.
-fn propose_cards(
-    data: &Path,
-    workspace: &Path,
-    program: String,
-    message: &str,
-) -> Result<String, Box<dyn Error>> {
-    let mut store = Store::open(&data.join("coordinator.sqlite3"))?;
-    let like = store
-        .list()?
-        .into_iter()
-        .rev()
-        .find(|task| {
-            workspace.starts_with(&task.spec.repository)
-                || task
-                    .worktree
-                    .as_deref()
-                    .is_some_and(|tree| workspace.starts_with(tree))
-        })
-        .ok_or(
-            "este projeto ainda não tem um card. Crie o primeiro com `carapanan work add`, que \
-             diz como preparar e checar o projeto; os próximos copiam dele",
-        )?
-        .spec;
-    let roles = load_roles(&data.join("agents"))?;
-    let role = roles
-        .iter()
-        .find(|role| role.id == "dona-zuzu")
-        .or_else(|| roles.iter().find(|role| role.stage == Stage::Intake))
-        .ok_or("nenhum agente com `stage: intake`")?;
-    let claude = ClaudeExecutor {
-        program,
-        timeout: Duration::from_secs(15 * 60),
-        allowed_domains: Vec::new(),
-    };
-    let message = format!(
-        "Turn what this conversation agreed on into tasks. Leave out what is already done.\n\n{message}"
-    );
-    let stop = AtomicBool::new(false);
-    let intake = ask(&claude, &mut store, data, role, &message, &like, &stop)?;
-    let mut text = format!("{}: {}", role.name, intake.answer);
-    for id in intake.tasks {
-        text.push_str(&format!("\n#{id} {}", store.get(id)?.spec.title));
-    }
-    text.push_str(
-        "\nNada começa sem você: `carapanan work show ID` e `carapanan work approve ID`.",
-    );
-    Ok(text)
 }
 
 /// Settings, hooks and MCP servers of a folder can run commands, so the operator decides once.
@@ -1113,79 +575,37 @@ pub(crate) fn run(args: ChatArgs) -> Result<(), Box<dyn Error>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("the chat needs a terminal".into());
     }
-    let data = user_data_directory()?;
-    let store = Store::open(&data.join("coordinator.sqlite3"))?;
-    let executor = ClaudeExecutor {
-        program: "claude".into(),
-        timeout: Duration::ZERO,
-        allowed_domains: Vec::new(),
-    };
-    executor.ready()?;
-    let claude_home = env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".claude")))
-        .ok_or("no home directory")?;
-
-    let mut options = ChatOptions {
-        model: args.model,
-        ..ChatOptions::default()
-    };
-    let mut agent = args.agent;
-    let mut title = None;
-    let mut place = None;
-    if let Some(id) = args.card {
-        let task = store.get(id)?;
-        if matches!(task.state, TaskState::Running | TaskState::Publishing) {
-            return Err("an agent is working on this card; wait for it to stop".into());
-        }
-        let (Some(session), Some(worktree)) = (task.agent_session, task.worktree) else {
-            return Err("no agent worked on this card yet".into());
-        };
-        // What the card verified is that exact tree, so nothing changes before you choose to.
-        options.mode = ChatMode::Plan;
-        options.workspace = worktree.canonicalize()?;
-        options.resume = Some(session);
-        agent = load_roles(&data.join("agents"))?
-            .into_iter()
-            .find(|role| role.stage == Stage::Build)
-            .map(|role| role.id);
-        title = Some(format!("Card #{id}: {}", task.spec.title));
-        place = title.clone();
+    let home = Home::new(user_data_directory()?)?;
+    home.executor().ready()?;
+    let mut opening = if let Some(id) = args.card {
+        Opening::of_card(&home, id)?
     } else {
-        options.workspace = args.folder.canonicalize()?;
-        let chats = store.chats(&options.workspace)?;
+        let store = home.store()?;
+        let workspace = args.folder.canonicalize()?;
+        let chats = store.chats(&workspace)?;
         let chosen = if args.continue_latest {
             Some(chats.first().ok_or("no conversation in this folder yet")?)
         } else {
-            None
+            chats
+                .iter()
+                .find(|chat| Some(&chat.session) == args.resume.as_ref())
         };
-        options.resume = args.resume.or(chosen.map(|chat| chat.session.clone()));
-        if let Some(chat) = chats
-            .iter()
-            .find(|chat| Some(&chat.session) == options.resume.as_ref())
-        {
-            title = Some(chat.title.clone());
-            agent = agent.or(chat.agent.clone());
+        Opening {
+            resume: args.resume.or(chosen.map(|chat| chat.session.clone())),
+            title: chosen.map(|chat| chat.title.clone()),
+            agent: args.agent.or(chosen.and_then(|chat| chat.agent.clone())),
+            trusted: trusted(&store, &workspace)?,
+            workspace,
+            ..Opening::default()
         }
-        options.trust_workspace = trusted(&store, &options.workspace)?;
-    }
-    let place = place.unwrap_or_else(|| options.workspace.display().to_string());
-    let mut app = App::new(place, agent.clone());
-    app.mode = options.mode;
-    let mut session = Session {
-        executor,
-        options,
-        chat: None,
-        store,
-        data,
-        claude_home,
-        agent: None,
-        title,
-        proposal: None,
     };
-    session.set_agent(agent)?;
-    session.show_history(&mut app);
-    session.open()?;
+    opening.model = args.model;
+    let place = match (&opening.title, opening.card) {
+        (Some(title), Some(_)) => title.clone(),
+        _ => opening.workspace.display().to_string(),
+    };
+    let mut app = App::new(place, opening.agent.clone());
+    let mut conversation = Conversation::open(&home, opening)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
@@ -1193,10 +613,10 @@ pub(crate) fn run(args: ChatArgs) -> Result<(), Box<dyn Error>> {
     }
     let mut terminal = ratatui::init();
     let _ = execute!(io::stdout(), EnableBracketedPaste);
-    let result = converse(&mut terminal, &mut session, &mut app, &stop);
+    let result = converse(&mut terminal, &mut conversation, &mut app, &stop);
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
-    if let Some(id) = &session.options.resume {
+    if let Some(id) = conversation.session() {
         println!("Para voltar a esta conversa: carapanan chat --resume {id}");
     }
     result
@@ -1204,38 +624,54 @@ pub(crate) fn run(args: ChatArgs) -> Result<(), Box<dyn Error>> {
 
 fn converse(
     terminal: &mut ratatui::DefaultTerminal,
-    session: &mut Session,
+    conversation: &mut Conversation,
     app: &mut App,
     stop: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
     let mut changed = true;
     while !stop.load(Ordering::Acquire) {
         if matches!(app.panel, Panel::Chats(_)) {
-            app.chats = session.store.chats(&session.options.workspace)?;
+            app.chats = conversation.saved()?;
         }
+        let event = if event::poll(Duration::from_millis(40))? {
+            Some(event::read()?)
+        } else {
+            None
+        };
+        changed |= event.is_some();
+        // The screen works on the talk itself; the conversation only carries it.
+        std::mem::swap(&mut app.talk, &mut conversation.talk);
+        match event {
+            Some(Event::Key(key)) if key.kind != KeyEventKind::Release => app.key(key),
+            Some(Event::Paste(text)) => app.paste(&text),
+            _ => {}
+        }
+        std::mem::swap(&mut app.talk, &mut conversation.talk);
+        for action in std::mem::take(&mut app.actions) {
+            match action {
+                Action::Quit => return Ok(()),
+                Action::Open(chat) => {
+                    if let Err(error) = conversation.switch(chat) {
+                        conversation.talk.notice(format!("Não deu certo: {error}"));
+                    }
+                    app.agent.clone_from(&conversation.agent);
+                }
+                Action::ShowChanges => match conversation.changes() {
+                    Ok(text) => app.panel = Panel::Changes { text, scroll: 0 },
+                    Err(error) => conversation
+                        .talk
+                        .notice(format!("Não consegui ler as mudanças: {error}")),
+                },
+            }
+        }
+        changed |= conversation.pump();
         if changed {
-            terminal.draw(|frame| view::draw(frame, app))?;
+            std::mem::swap(&mut app.talk, &mut conversation.talk);
+            let drawn = terminal.draw(|frame| view::draw(frame, app)).map(|_| ());
+            std::mem::swap(&mut app.talk, &mut conversation.talk);
+            drawn?;
         }
         changed = false;
-        if event::poll(Duration::from_millis(40))? {
-            changed = true;
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
-                Event::Paste(text) => app.paste(&text),
-                _ => {}
-            }
-        }
-        changed |= session.receive(app)?;
-        for action in std::mem::take(&mut app.actions) {
-            if action == Action::Quit {
-                return Ok(());
-            }
-            // A conversation that cannot open or answer is shown; the screen stays.
-            if let Err(error) = session.act(action, app) {
-                app.stop_everything();
-                app.notice(format!("Não deu certo: {error}"));
-            }
-        }
     }
     Ok(())
 }

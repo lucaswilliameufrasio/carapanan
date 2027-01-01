@@ -5,6 +5,7 @@
 
 mod agent;
 mod chat;
+mod conversation;
 mod git;
 mod intake;
 mod process;
@@ -19,6 +20,9 @@ pub use agent::{
 pub use chat::{
     ChatEvent, ChatMode, ChatOptions, ClaudeChat, Model, Permission, SlashCommand, session_history,
     workspace_changes,
+};
+pub use conversation::{
+    Action, Conversation, Entry, EntryKind, Home, Opening, Queued, Quota, Talk, ToolState,
 };
 pub use intake::{Intake, ask};
 pub use report::summary_markdown;

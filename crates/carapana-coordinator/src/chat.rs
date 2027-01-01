@@ -144,8 +144,8 @@ impl Permission {
         }
     }
 
-    pub fn is_withdrawn_by(&self, id: &str) -> bool {
-        self.id == id
+    pub fn id(&self) -> &str {
+        &self.id
     }
 }
 
