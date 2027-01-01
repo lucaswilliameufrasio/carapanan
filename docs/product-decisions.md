@@ -1701,3 +1701,19 @@ Pernilongo. Os outros entram na ordem da [proposta](proposals/coordenador-contin
 - Card não leva dado pessoal. Isso é instrução ao agente, não garantia: o operador lê antes de aprovar.
 - Nem todo agente entra em todo card. Antes de aumentar os que conferem, a tech lead passa a
   escalar só quem o card precisa.
+
+## PD-71 — Chat com o Claude Code antes dos próximos agentes
+
+**Data:** 31 de dezembro de 2026
+
+**Status:** aprovado pelo operador. O terminal com Claude Code funciona; web, celular e OpenCode
+vêm depois.
+
+- O chat conversa com o binário oficial do Claude Code, no plano do operador. O agente próprio
+  entra depois, como outra opção.
+- Conversa vira card com `/card`, e o card continua precisando do ok do operador. `--card` abre a
+  conversa do agente que fez um card, em modo Planejar, porque a verificação vale para aquela árvore.
+- Instruções, hooks e MCPs da pasta só carregam se o operador disser que confia nela.
+- Um pedido de permissão chega sem opção marcada. O que já estava sendo digitado não o aprova.
+- O Claude Code guarda o que foi dito. O Carapanã guarda só o título, a pasta e a sessão.
+- Não há modo sem perguntas. O protótipo mostra Auto e Yolo; eles esperam uma decisão própria.

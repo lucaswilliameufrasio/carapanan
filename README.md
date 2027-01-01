@@ -15,6 +15,37 @@ confirmação explícita. O protótipo web/mobile continua isolado, com estado s
 não se conecta ao daemon. O agente próprio ainda não executa tarefas. O **coordenador**, em
 piloto no Linux, já entrega tarefas aprovadas ao Claude Code e guarda evidências.
 
+## Converse no terminal
+
+Uma conversa com o Claude Code, no seu plano, com fila de mensagens e aprovação de cada ação:
+
+```sh
+carapanan chat                       # nesta pasta
+carapanan chat --agent dona-zuzu     # com um dos seus agentes
+carapanan chat --continue            # volta à última conversa desta pasta
+carapanan chat --card 12             # com o agente que fez o card 12
+```
+
+```text
+> O total.py soma errado. Corrija.
+
+  ✓ Read /loja/total.py
+  … Edit /loja/total.py
+┌ Permitir Edit? ────────────────────────────┐
+│    /loja/total.py                          │
+│    -     return a - b                      │
+│    +     return a + b                      │
+│  1. Permitir uma vez                       │
+│  2. Negar                                  │
+└────────────────────────────────────────────┘
+Aguardando você · Perguntar · claude-haiku-5-5 · plano 15% em 5h, 17% na semana
+```
+
+- Com o agente ocupado, Enter põe a mensagem na fila. `/agora` interrompe e envia já. Esc para.
+- `/card` entrega a conversa à Dona Zuzu, que propõe cards. O projeto precisa já ter um card.
+- `/` lista os comandos, os do Claude Code também. `/ajuda` mostra as teclas.
+- Shift+Tab troca entre Planejar, Perguntar e Editar.
+
 ## Coordenador
 
 Entrega uma tarefa aprovada a um time de agentes, roda as checagens isoladas e guarda um relatório

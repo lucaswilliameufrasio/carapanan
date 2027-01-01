@@ -2,14 +2,14 @@
 
 - ID: coordenador-continuo
 - Responsável: agente desta execução; operador para o piloto
-- Atualizado: 2026-12-31, revisão 6
+- Atualizado: 2026-12-31, revisão 7
 - Estado: parcial
 - Checkout: `feat/coordenador-continuo`, a partir de `c1a3617`
 
 ## Objetivo e limites
 
 Executar uma tarefa aprovada com agentes externos, verificar, guardar evidências e parar para o
-operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de trackers e chat.
+operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de trackers.
 
 ## Checklist e progresso
 
@@ -21,9 +21,11 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Tech lead que planeja, acompanha falhas e pode parar a tarefa.
 - [x] Product owner e suporte que propõem tarefas (PD-70), testados com relatos fictícios.
 - [x] Checagens na base antes da execução, para achar ambiente quebrado sem gastar cota.
+- [x] Chat no terminal com o Claude Code (PD-71), testado com o programa real.
+- [ ] Chat com OpenCode, na web e no celular.
 - [ ] Escala de agentes por card.
-- [ ] Abrir uma PR real: o código existe e não foi exercitado.
-- [ ] Primeira tarefa no repositório do piloto.
+- [x] Abrir uma PR real.
+- [x] Primeiras tarefas no repositório do piloto.
 - [ ] Ler tarefas do tracker e escrever o resultado nele.
 - [ ] Vídeo de interface como checagem do piloto.
 - [ ] Prova de que a aprovação veio de uma pessoa.
@@ -42,4 +44,4 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 
 ## Bloqueios e próxima ação
 
-O operador escolhe a primeira tarefa do piloto.
+Chat na web com a direção visual aprovada, depois da revisão do operador.

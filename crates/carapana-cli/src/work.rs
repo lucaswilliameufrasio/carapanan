@@ -394,7 +394,7 @@ fn print_line(task: &Task) {
     );
 }
 
-fn now_ms() -> Result<i64, Box<dyn Error>> {
+pub(crate) fn now_ms() -> Result<i64, Box<dyn Error>> {
     Ok(i64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
     )?)
