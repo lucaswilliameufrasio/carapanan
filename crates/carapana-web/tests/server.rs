@@ -5,7 +5,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, Response, StatusCode, header},
 };
-use carapana_coordinator::Home;
+use carapana_coordinator::{Home, NewTask};
 use carapana_web::{Options, pairing_link, router};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -325,4 +325,51 @@ async fn the_page_never_leaves_its_folder() {
         );
     }
     assert!(Path::new(&site.folder).join("segredo.txt").exists());
+}
+
+#[tokio::test]
+async fn a_card_is_decided_once_and_hides_what_it_should() {
+    let site = site("cards");
+    let cookie = site.paired().await;
+    let task = NewTask {
+        source: "github".into(),
+        external_key: "1".into(),
+        title: "Prazo do link".into(),
+        request: "Trocar o prazo\nAuthorization: Bearer abcdefghijklmnop1234567890".into(),
+        repository: site.folder.join("projeto"),
+        base: "main".into(),
+        checks: vec!["make check".into()],
+        setup: Vec::new(),
+        readable: Vec::new(),
+        publish: false,
+        publish_checks: Vec::new(),
+    };
+    let id = site.home.store().unwrap().add(&task, now_ms()).unwrap();
+    let path = format!("/api/cards/{id}");
+
+    let card = read(site.get(&cookie, &path).await).await;
+    assert_eq!(card["state"], "proposed");
+    assert_eq!(card["request"], "Trocar o prazo\n[conteúdo protegido]");
+    assert_eq!(card["can_talk"], false);
+
+    let approve = format!("{path}/approve");
+    let (first, approved) = site.post(&cookie, &approve, json!({})).await;
+    let (second, _) = site.post(&cookie, &approve, json!({})).await;
+    assert_eq!((first, second), (StatusCode::OK, StatusCode::CONFLICT));
+    assert_eq!(approved["state"], "ready");
+    // Delivering needs a verified card, whatever the browser says.
+    let (early, _) = site
+        .post(&cookie, &format!("{path}/delivered"), json!({}))
+        .await;
+    assert_eq!(early, StatusCode::CONFLICT);
+    let (unpaired, _) = site.post("", &format!("{path}/cancel"), json!({})).await;
+    assert_eq!(unpaired, StatusCode::UNAUTHORIZED);
+    let (cancelled, _) = site
+        .post(&cookie, &format!("{path}/cancel"), json!({}))
+        .await;
+    assert_eq!(cancelled, StatusCode::OK);
+    assert_eq!(
+        site.get(&cookie, "/api/cards/999").await.status(),
+        StatusCode::NOT_FOUND
+    );
 }
