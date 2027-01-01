@@ -23,6 +23,8 @@ mod chat;
 #[cfg(unix)]
 mod tui;
 #[cfg(unix)]
+mod web;
+#[cfg(unix)]
 mod work;
 
 #[cfg(unix)]
@@ -239,6 +241,10 @@ enum Commands {
     /// Talk to Claude Code, with your plan, in this folder.
     #[cfg(unix)]
     Chat(chat::ChatArgs),
+    /// Use the conversations and cards from a browser, on this computer or on a paired phone.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Web(web::WebCommands),
     /// Open the terminal client for session management, inspection, and gated recovery actions.
     Tui,
     /// Sign in to ChatGPT and use its eligible plan without configuring an API key.
@@ -350,6 +356,7 @@ fn run_client(
         Commands::Daemon => unreachable!("daemon command is handled before client dispatch"),
         Commands::Tui => return tui::run(path),
         Commands::Chat(_) => unreachable!("chat is handled before IPC dispatch"),
+        Commands::Web(_) => unreachable!("web is handled before IPC dispatch"),
         Commands::Work(_) => unreachable!("work commands are handled before IPC dispatch"),
         Commands::ChatGpt(_) => unreachable!("ChatGPT commands are handled before IPC dispatch"),
         Commands::SandboxProbe => unreachable!("sandbox probe is handled before IPC dispatch"),
@@ -2094,6 +2101,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Commands::Daemon => run_daemon(),
         Commands::Tui => tui::run(&socket_path()?),
         Commands::Chat(args) => chat::run(args),
+        Commands::Web(command) => web::run(command),
         Commands::Work(command) => work::run(command),
         Commands::ChatGpt(command) => run_chatgpt(command, &mut io::stdout().lock()),
         command => run_client(command, &socket_path()?, &mut io::stdout().lock()),

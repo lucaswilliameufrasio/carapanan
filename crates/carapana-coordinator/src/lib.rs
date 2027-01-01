@@ -28,7 +28,7 @@ pub use intake::{Intake, ask};
 pub use report::summary_markdown;
 pub use role::{Role, Stage, load_roles, restore_default_roles};
 pub use runner::{Coordinator, Limits, Step};
-pub use store::{Chat, NewTask, Store, Task, TaskEvent, TaskState};
+pub use store::{Chat, Device, NewTask, Store, Task, TaskEvent, TaskState};
 
 use std::{fmt, io};
 

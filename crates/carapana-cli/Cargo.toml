@@ -28,6 +28,7 @@ serde = { version = "=1.0.229", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
 carapana-coordinator = { path = "../carapana-coordinator" }
+carapana-web = { path = "../carapana-web" }
 ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
 crossterm = "=0.29.0"
 signal-hook = "=0.4.6"

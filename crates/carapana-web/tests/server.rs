@@ -1,0 +1,328 @@
+#![cfg(unix)]
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, Response, StatusCode, header},
+};
+use carapana_coordinator::Home;
+use carapana_web::{Options, pairing_link, router};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tower::ServiceExt;
+
+const ORIGIN: &str = "http://127.0.0.1:7979";
+
+/// Speaks enough of Claude Code's protocol: it asks before acting and repeats what it is told.
+const CLAUDE: &str = r#"#!/usr/bin/env python3
+import json, sys
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    sys.exit()
+def say(message):
+    print(json.dumps(message), flush=True)
+def text(value):
+    say({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"text": value}}})
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": value}]}})
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "user":
+        say({"type": "system", "subtype": "init", "session_id": "ab-1", "model": "fake"})
+        words = message["message"]["content"]
+        if words == "aja":
+            say({"type": "control_request", "request_id": "r1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm a.txt"}}})
+            continue
+        text("eco: " + words)
+        say({"type": "result", "is_error": False})
+    elif message["type"] == "control_response":
+        text("resposta: " + message["response"]["response"]["behavior"])
+        say({"type": "result", "is_error": False})
+"#;
+
+struct Site {
+    app: Router,
+    home: Home,
+    folder: PathBuf,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+fn site(name: &str) -> Site {
+    let folder = std::env::temp_dir().join(format!("carapana-web-{}-{name}", std::process::id()));
+    for child in ["data", "claude", "projeto", "page/_app/immutable"] {
+        fs::create_dir_all(folder.join(child)).unwrap();
+    }
+    fs::write(folder.join("page/index.html"), "<p>tela</p>").unwrap();
+    fs::write(folder.join("page/_app/immutable/a.js"), "1").unwrap();
+    fs::write(folder.join("segredo.txt"), "segredo").unwrap();
+    let program = folder.join("claude-falso");
+    fs::write(&program, CLAUDE).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let home = Home {
+        data: folder.join("data"),
+        claude: folder.join("claude"),
+        program: program.to_str().unwrap().to_owned(),
+    };
+    let options = Options {
+        listen: "127.0.0.1:7979".parse().unwrap(),
+        origins: vec!["https://casa.ts.net:8446".into()],
+        assets: folder.join("page"),
+    };
+    Site {
+        app: router(home.clone(), &options).unwrap(),
+        home,
+        folder,
+    }
+}
+
+impl Site {
+    async fn call(&self, request: Request<Body>) -> Response<Body> {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn get(&self, cookie: &str, path: &str) -> Response<Body> {
+        self.call(
+            Request::get(path)
+                .header(header::HOST, "127.0.0.1:7979")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn post(&self, cookie: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        let response = self.call(change(ORIGIN, cookie, path, &body)).await;
+        (response.status(), read(response).await)
+    }
+
+    fn code(&self) -> String {
+        let link = pairing_link(&self.home.store().unwrap(), ORIGIN, now_ms()).unwrap();
+        link.split_once('#').unwrap().1.to_owned()
+    }
+
+    async fn paired(&self) -> String {
+        let body = json!({ "code": self.code(), "name": "Celular" });
+        let response = self.call(change(ORIGIN, "", "/api/pair", &body)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    async fn talk(&self, cookie: &str) -> u64 {
+        let folder = self.folder.join("projeto");
+        let (_, asked) = self
+            .post(cookie, "/api/talks", json!({ "workspace": folder }))
+            .await;
+        assert!(asked["needs_trust"].is_string(), "{asked}");
+        let (status, opened) = self
+            .post(
+                cookie,
+                "/api/talks",
+                json!({ "workspace": folder, "trust": false }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        opened["id"].as_u64().unwrap()
+    }
+}
+
+fn change(origin: &str, cookie: &str, path: &str, body: &Value) -> Request<Body> {
+    Request::post(path)
+        .header(header::HOST, origin.split("://").nth(1).unwrap())
+        .header(header::ORIGIN, origin)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+async fn read(response: Response<Body>) -> Value {
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+/// Follow a conversation until a message satisfies `done`.
+async fn follow(response: Response<Body>, done: impl Fn(&Value) -> bool) -> Value {
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let bytes = stream.next().await.expect("the stream ended").unwrap();
+            text.push_str(std::str::from_utf8(&bytes).unwrap());
+            while let Some((event, rest)) = text.split_once("\n\n") {
+                let value = event
+                    .strip_prefix("data: ")
+                    .and_then(|data| serde_json::from_str(data).ok())
+                    .unwrap_or(Value::Null);
+                text = rest.to_owned();
+                if done(&value) {
+                    return value;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the expected event did not arrive")
+}
+
+fn has_answer(value: &Value, text: &str) -> bool {
+    value["entries"]
+        .as_array()
+        .is_some_and(|entries| entries.iter().any(|entry| entry["text"] == text))
+}
+
+#[tokio::test]
+async fn only_known_addresses_and_our_own_page_are_served() {
+    let site = site("access");
+    let cookie = site.paired().await;
+    for (host, expected) in [
+        ("127.0.0.1:7979", StatusCode::OK),
+        ("localhost:7979", StatusCode::OK),
+        ("casa.ts.net:8446", StatusCode::OK),
+        ("evil.example", StatusCode::FORBIDDEN),
+        ("127.0.0.1:80", StatusCode::FORBIDDEN),
+    ] {
+        let request = Request::get("/api/overview")
+            .header(header::HOST, host)
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(site.call(request).await.status(), expected, "{host}");
+    }
+    let mut foreign = change(ORIGIN, &cookie, "/api/talks", &json!({}));
+    foreign
+        .headers_mut()
+        .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    assert_eq!(site.call(foreign).await.status(), StatusCode::FORBIDDEN);
+    let mut form = change(ORIGIN, &cookie, "/api/talks", &json!({}));
+    form.headers_mut()
+        .insert(header::CONTENT_TYPE, "text/plain".parse().unwrap());
+    assert_eq!(site.call(form).await.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_link_pairs_once_and_a_revoked_device_loses_access() {
+    let site = site("pairing");
+    assert_eq!(
+        site.get("", "/api/overview").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let body = json!({ "code": site.code(), "name": "Celular" });
+    let secure = change("https://casa.ts.net:8446", "", "/api/pair", &body);
+    let first = site.call(secure).await;
+    let cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("; Secure"));
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let (again, _) = site.post("", "/api/pair", body).await;
+    assert_eq!(again, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let overview = read(site.get(&cookie, "/api/overview").await).await;
+    assert_eq!(overview["devices"][0]["name"], "Celular");
+    let id = overview["device"].as_i64().unwrap();
+    let (status, _) = site
+        .post(&cookie, &format!("/api/devices/{id}/revoke"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        site.get(&cookie, "/api/overview").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_is_followed_live_and_resumes_for_a_second_browser() {
+    let site = site("talk");
+    let cookie = site.paired().await;
+    let id = site.talk(&cookie).await;
+    let events = site.get(&cookie, &format!("/api/talks/{id}/events")).await;
+    let orders = format!("/api/talks/{id}/orders");
+    let (status, _) = site
+        .post(&cookie, &orders, json!({ "type": "send", "text": "oi" }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    follow(events, |value| {
+        value["state"] == "ready" && has_answer(value, "eco: oi")
+    })
+    .await;
+
+    let second = site.get(&cookie, &format!("/api/talks/{id}/events")).await;
+    let whole = follow(second, |value| value["total"] == 2).await;
+    assert!(has_answer(&whole, "oi") && has_answer(&whole, "eco: oi"));
+
+    let overview = read(site.get(&cookie, "/api/overview").await).await;
+    assert_eq!(overview["saved"][0]["session"], "ab-1");
+    let (_, same) = site
+        .post(
+            &cookie,
+            "/api/talks",
+            json!({ "session": "ab-1", "trust": false }),
+        )
+        .await;
+    assert_eq!(same["id"], id);
+}
+
+#[tokio::test]
+async fn an_action_waits_for_an_answer_that_only_counts_once() {
+    let site = site("permission");
+    let cookie = site.paired().await;
+    let id = site.talk(&cookie).await;
+    let orders = format!("/api/talks/{id}/orders");
+    site.post(&cookie, &orders, json!({ "type": "send", "text": "aja" }))
+        .await;
+    let events = site.get(&cookie, &format!("/api/talks/{id}/events")).await;
+    let waiting = follow(events, |value| value["state"] == "waiting").await;
+    assert_eq!(waiting["permissions"][0]["detail"], "rm a.txt");
+    let answer = json!({ "type": "answer", "id": "r1", "allow": false });
+    let (first, _) = site.post(&cookie, &orders, answer.clone()).await;
+    let (second, _) = site.post(&cookie, &orders, answer).await;
+    assert_eq!((first, second), (StatusCode::OK, StatusCode::CONFLICT));
+    let events = site.get(&cookie, &format!("/api/talks/{id}/events")).await;
+    follow(events, |value| has_answer(value, "resposta: deny")).await;
+}
+
+#[tokio::test]
+async fn the_page_never_leaves_its_folder() {
+    let site = site("page");
+    for path in ["/", "/sessoes/3", "/_app/immutable/a.js"] {
+        assert_eq!(site.get("", path).await.status(), StatusCode::OK, "{path}");
+    }
+    for path in [
+        "/../segredo.txt",
+        "/%2e%2e/segredo.txt",
+        "/_app/../../segredo.txt",
+        "/.env",
+        "/nada.js",
+        "/api/nada",
+    ] {
+        let status = site.get("", path).await.status();
+        assert!(
+            [StatusCode::NOT_FOUND, StatusCode::UNAUTHORIZED].contains(&status),
+            "{path}: {status}"
+        );
+    }
+    assert!(Path::new(&site.folder).join("segredo.txt").exists());
+}
