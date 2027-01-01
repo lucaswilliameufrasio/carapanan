@@ -2,7 +2,7 @@
 
 - ID: coordenador-continuo
 - Responsável: agente desta execução; operador para o piloto
-- Atualizado: 2026-12-31, revisão 7
+- Atualizado: 2027-01-01, revisão 8
 - Estado: parcial
 - Checkout: `feat/coordenador-continuo`, a partir de `c1a3617`
 
@@ -22,7 +22,9 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Product owner e suporte que propõem tarefas (PD-70), testados com relatos fictícios.
 - [x] Checagens na base antes da execução, para achar ambiente quebrado sem gastar cota.
 - [x] Chat no terminal com o Claude Code (PD-71), testado com o programa real.
-- [ ] Chat com OpenCode, na web e no celular.
+- [x] Web e celular com dados reais e pareamento (PD-72), testados com o programa real.
+- [ ] Chat com OpenCode.
+- [ ] Editar agentes pela web.
 - [ ] Escala de agentes por card.
 - [x] Abrir uma PR real.
 - [x] Primeiras tarefas no repositório do piloto.
@@ -44,4 +46,4 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 
 ## Bloqueios e próxima ação
 
-Chat na web com a direção visual aprovada, depois da revisão do operador.
+Teste do operador no celular. Depois, OpenCode no chat e escala de agentes por card.

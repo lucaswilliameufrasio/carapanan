@@ -1717,3 +1717,23 @@ vêm depois.
 - Um pedido de permissão chega sem opção marcada. O que já estava sendo digitado não o aprova.
 - O Claude Code guarda o que foi dito. O Carapanã guarda só o título, a pasta e a sessão.
 - Não há modo sem perguntas. O protótipo mostra Auto e Yolo; eles esperam uma decisão própria.
+
+## PD-72 — Web e celular servidos pelo `carapanan web serve`
+
+**Data:** 1º de janeiro de 2027
+
+**Status:** aprovado pelo operador, que escolheu a direção visual e pediu as telas reais. Cumpre a
+PD-65 sem o daemon, que ainda não conversa com o Claude Code.
+
+- As telas do protótipo saíram. As novas mostram só o que existe: decisões, cards com provas,
+  agentes, sessões, resumo, atividade e dispositivos. Recursos, providers e diagnóstico voltam
+  quando houver o que mostrar.
+- O terminal e o navegador usam as mesmas regras de conversa, em `carapana-coordinator`.
+- O servidor escuta um endereço escolhido, por padrão só neste computador. Cada aparelho entra com
+  um link de uso único e guarda um cookie próprio, que pode ser revogado.
+- As novidades chegam por SSE, não por WebSocket: o navegador só recebe, reconecta sozinho, e cada
+  ação é um POST comum, com a mesma checagem de origem.
+- O navegador não guarda fila. Uma ação sem resposta não é repetida; a pessoa confere antes.
+- O que um agente escreve aparece como texto. As provas servidas são imagem, vídeo e texto puro, e a
+  página não executa nem carrega nada de fora.
+- Um pedido feito no navegador vira proposta. Nada começa sem aprovação, e o merge continua fora.
