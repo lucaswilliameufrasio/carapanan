@@ -5,7 +5,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, Response, StatusCode, header},
 };
-use carapana_coordinator::{Home, NewTask};
+use carapana_coordinator::{Home, NewTask, TaskState};
 use carapana_web::{Options, pairing_link, router};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -147,6 +147,36 @@ impl Site {
         assert_eq!(status, StatusCode::OK, "{opened}");
         opened["id"].as_u64().unwrap()
     }
+}
+
+fn new_card(site: &Site) -> i64 {
+    let task = NewTask {
+        source: "github".into(),
+        external_key: "1".into(),
+        title: "Prazo do link".into(),
+        request: "Trocar o prazo\nAuthorization: Bearer abcdefghijklmnop1234567890".into(),
+        repository: site.folder.join("projeto"),
+        base: "main".into(),
+        checks: vec!["make check".into()],
+        setup: Vec::new(),
+        readable: Vec::new(),
+        publish: false,
+        publish_checks: Vec::new(),
+    };
+    site.home.store().unwrap().add(&task, now_ms()).unwrap()
+}
+
+fn stopped_card(site: &Site) -> i64 {
+    let id = new_card(site);
+    let mut store = site.home.store().unwrap();
+    for (from, to) in [
+        (TaskState::Proposed, TaskState::Ready),
+        (TaskState::Ready, TaskState::Running),
+        (TaskState::Running, TaskState::NeedsOperator),
+    ] {
+        store.transition(id, &[from], to, "test", now_ms()).unwrap();
+    }
+    id
 }
 
 fn change(origin: &str, cookie: &str, path: &str, body: &Value) -> Request<Body> {
@@ -331,20 +361,7 @@ async fn the_page_never_leaves_its_folder() {
 async fn a_card_is_decided_once_and_hides_what_it_should() {
     let site = site("cards");
     let cookie = site.paired().await;
-    let task = NewTask {
-        source: "github".into(),
-        external_key: "1".into(),
-        title: "Prazo do link".into(),
-        request: "Trocar o prazo\nAuthorization: Bearer abcdefghijklmnop1234567890".into(),
-        repository: site.folder.join("projeto"),
-        base: "main".into(),
-        checks: vec!["make check".into()],
-        setup: Vec::new(),
-        readable: Vec::new(),
-        publish: false,
-        publish_checks: Vec::new(),
-    };
-    let id = site.home.store().unwrap().add(&task, now_ms()).unwrap();
+    let id = new_card(&site);
     let path = format!("/api/cards/{id}");
 
     let card = read(site.get(&cookie, &path).await).await;
@@ -357,7 +374,15 @@ async fn a_card_is_decided_once_and_hides_what_it_should() {
     let (second, _) = site.post(&cookie, &approve, json!({})).await;
     assert_eq!((first, second), (StatusCode::OK, StatusCode::CONFLICT));
     assert_eq!(approved["state"], "ready");
-    // Delivering needs a verified card, whatever the browser says.
+    // Delivering or sending back needs a card that stopped, whatever the browser says.
+    let (sent_back, _) = site
+        .post(
+            &cookie,
+            &format!("{path}/retry"),
+            json!({ "message": "outro" }),
+        )
+        .await;
+    assert_eq!(sent_back, StatusCode::CONFLICT);
     let (early, _) = site
         .post(&cookie, &format!("{path}/delivered"), json!({}))
         .await;
@@ -424,4 +449,44 @@ async fn evidence_is_only_what_a_browser_cannot_run_and_never_leaves_the_card() 
     assert_eq!(piece.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(piece.headers()[header::CONTENT_RANGE], "bytes 2-4/10");
     assert_eq!(&to_bytes(piece.into_body(), 100).await.unwrap()[..], b"234");
+}
+
+#[tokio::test]
+async fn a_card_that_stopped_goes_back_with_the_guidance() {
+    let site = site("retry");
+    let cookie = site.paired().await;
+    let id = stopped_card(&site);
+    let path = format!("/api/cards/{id}/retry");
+    let secret = json!({ "message": "use Bearer abcdefghijklmnop1234567890" });
+    let (refused, _) = site.post(&cookie, &path, secret).await;
+    assert_eq!(refused, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, card) = site
+        .post(&cookie, &path, json!({ "message": "Use 15 minutos" }))
+        .await;
+    assert_eq!((status, &card["state"]), (StatusCode::OK, &json!("ready")));
+    let guidance = site
+        .home
+        .data
+        .join(format!("coordinator-evidence/task-{id}/feedback.md"));
+    assert!(
+        fs::read_to_string(guidance)
+            .unwrap()
+            .contains("Use 15 minutos")
+    );
+}
+
+#[tokio::test]
+async fn a_new_link_points_to_an_address_other_devices_reach() {
+    let site = site("link");
+    let cookie = site.paired().await;
+    let (_, link) = site.post(&cookie, "/api/devices/link", json!({})).await;
+    let link = link["link"].as_str().unwrap();
+    let code = link
+        .strip_prefix("https://casa.ts.net:8446/parear#")
+        .unwrap();
+    let body = json!({ "code": code, "name": "Outro" });
+    let paired = change("https://casa.ts.net:8446", "", "/api/pair", &body);
+    assert_eq!(site.call(paired).await.status(), StatusCode::OK);
+    let (unpaired, _) = site.post("", "/api/devices/link", json!({})).await;
+    assert_eq!(unpaired, StatusCode::UNAUTHORIZED);
 }

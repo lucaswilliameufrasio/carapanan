@@ -23,6 +23,7 @@ pub use chat::{
 };
 pub use conversation::{
     Action, Conversation, Entry, EntryKind, Home, Opening, Queued, Quota, Talk, ToolState,
+    propose_cards,
 };
 pub use intake::{Intake, ask};
 pub use report::summary_markdown;

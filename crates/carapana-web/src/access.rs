@@ -42,6 +42,19 @@ impl Access {
         Ok(Self { origins: allowed })
     }
 
+    /// An address that is not only for this computer.
+    pub(crate) fn reachable(&self) -> Option<&str> {
+        self.origins
+            .iter()
+            .rev()
+            .find(|origin| {
+                !origin.starts_with("http://127.")
+                    && !origin.starts_with("http://localhost")
+                    && !origin.starts_with("http://[::1]")
+            })
+            .map(String::as_str)
+    }
+
     fn of_host(&self, headers: &HeaderMap) -> Option<&str> {
         let host = text(headers, header::HOST)?.to_ascii_lowercase();
         self.origins

@@ -117,7 +117,11 @@ pub(crate) fn router(hub: Arc<Hub>, access: Access, assets: PathBuf) -> Router {
         .route("/talks/{id}/changes", get(changes))
         .route("/cards/{id}", get(card))
         .route("/cards/{id}/files/{*path}", get(card_file))
+        .route("/cards/{id}/retry", post(retry))
         .route("/cards/{id}/{decision}", post(decide))
+        .route("/requests", post(request))
+        .route("/requests/{id}/forget", post(forget))
+        .route("/devices/link", post(link))
         .route("/agents/{id}", get(agent))
         .route("/devices/{id}/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(server.clone(), paired));
@@ -241,6 +245,7 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
         Ok(Json(json!({
             "talks": open,
             "saved": saved,
+            "requests": hub.requests(),
             "cards": tasks.iter().rev().map(card_line).collect::<Vec<_>>(),
             "agents": roles.iter().map(role_line).collect::<Vec<_>>(),
             "projects": projects,
@@ -562,6 +567,119 @@ async fn decide(State(server): State<Server>, Path((id, decision)): Path<(i64, S
         }
         store.transition(id, from, to, detail, now_ms())?;
         Ok(Json(card_line(&store.get(id)?)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Guidance {
+    message: String,
+}
+
+/// Send a card back to its agent with what to change.
+async fn retry(
+    State(server): State<Server>,
+    Path(id): Path<i64>,
+    Json(Guidance { message }): Json<Guidance>,
+) -> Answer {
+    blocking(move || {
+        refuse_credential(&message)?;
+        let mut store = server.hub.store();
+        let task = store.get(id).map_err(|_| Failure::NotFound)?;
+        if task.pull_request.is_some() {
+            return Err(Failure::Refused(
+                "Este card já tem uma PR. Continue pela conversa com o agente.".into(),
+            ));
+        }
+        let from = [TaskState::NeedsOperator, TaskState::Verified];
+        if !from.contains(&task.state) {
+            return Err(Failure::Gone);
+        }
+        let now = now_ms();
+        store.transition(
+            id,
+            &from,
+            TaskState::Proposed,
+            "sent back by the operator",
+            now,
+        )?;
+        // In place before a running coordinator can pick the card up.
+        let folder = evidence_folder(&server.hub, id);
+        let guidance = format!("The operator says:\n\n{}\n", message.trim());
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join("feedback.md"), guidance))
+            .map_err(CoordinatorError::from)?;
+        store.transition(
+            id,
+            &[TaskState::Proposed],
+            TaskState::Ready,
+            "approved by the operator",
+            now,
+        )?;
+        Ok(Json(card_line(&store.get(id)?)))
+    })
+    .await
+}
+
+fn refuse_credential(text: &str) -> Result<(), Failure> {
+    if text.trim().is_empty() {
+        return Err(Failure::Refused("Escreva o que você precisa.".into()));
+    }
+    if carapana_storage::release_is_restricted(text.as_bytes()) {
+        return Err(Failure::Refused(
+            "O texto parece ter uma credencial. Tire antes de enviar.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct NewRequest {
+    project: PathBuf,
+    text: String,
+}
+
+async fn request(
+    State(server): State<Server>,
+    Json(NewRequest { project, text }): Json<NewRequest>,
+) -> Answer {
+    blocking(move || {
+        refuse_credential(&text)?;
+        // Only a project that already has cards says how to check the new ones.
+        let known = server
+            .hub
+            .store()
+            .list()?
+            .iter()
+            .any(|task| task.spec.repository == project);
+        if !known {
+            return Err(Failure::NotFound);
+        }
+        if server.hub.request(now_ms(), project, text) {
+            Ok(Json(json!({})))
+        } else {
+            Err(Failure::Refused(
+                "Já há um pedido em análise. Espere ele terminar.".into(),
+            ))
+        }
+    })
+    .await
+}
+
+async fn forget(State(server): State<Server>, Path(id): Path<i64>) -> Json<Value> {
+    server.hub.forget_request(id);
+    Json(json!({}))
+}
+
+/// A link that pairs one more browser, at an address other devices can reach when there is one.
+async fn link(
+    State(server): State<Server>,
+    Extension(Origin(origin)): Extension<Origin>,
+) -> Answer {
+    blocking(move || {
+        let origin = server.access.reachable().unwrap_or(&origin);
+        let link = access::pairing_link(&server.hub.store(), origin, now_ms())?;
+        Ok(Json(json!({ "link": link })))
     })
     .await
 }

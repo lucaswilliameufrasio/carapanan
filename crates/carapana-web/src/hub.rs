@@ -2,16 +2,18 @@
 
 use crate::shown;
 use carapana_coordinator::{ChatMode, Conversation, CoordinatorError, Home, Opening, Store, Talk};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::Duration,
 };
 use tokio::sync::watch;
 
+const KEPT_REQUESTS: usize = 10;
 const PUMP_EVERY: Duration = Duration::from_millis(40);
 /// An idle Claude Code still takes memory; the next message opens it again.
 const REST_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -20,6 +22,18 @@ pub(crate) struct Hub {
     pub(crate) home: Home,
     store: Mutex<Store>,
     rooms: Mutex<Rooms>,
+    requests: Mutex<Vec<Asked>>,
+}
+
+/// A request an intake agent is turning into cards, or what came out of it.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Asked {
+    id: i64,
+    project: PathBuf,
+    text: String,
+    /// None while the agent works.
+    answer: Option<String>,
+    failed: bool,
 }
 
 struct Rooms {
@@ -68,11 +82,51 @@ impl Hub {
                 last: first_id,
                 open: BTreeMap::new(),
             }),
+            requests: Mutex::default(),
         }))
     }
 
     pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
         lock(&self.store)
+    }
+
+    pub(crate) fn requests(&self) -> Vec<Asked> {
+        lock(&self.requests).clone()
+    }
+
+    /// Start an intake agent. One at a time: each one uses the operator's plan.
+    pub(crate) fn request(self: &Arc<Self>, id: i64, project: PathBuf, text: String) -> bool {
+        let mut requests = lock(&self.requests);
+        if requests.iter().any(|asked| asked.answer.is_none()) {
+            return false;
+        }
+        if requests.len() == KEPT_REQUESTS {
+            requests.remove(0);
+        }
+        requests.push(Asked {
+            id,
+            project: project.clone(),
+            text: shown::clean(&text),
+            answer: None,
+            failed: false,
+        });
+        drop(requests);
+        let hub = Arc::clone(self);
+        thread::spawn(move || {
+            let result = carapana_coordinator::propose_cards(&hub.home, &project, &text);
+            if let Some(asked) = lock(&hub.requests).iter_mut().find(|asked| asked.id == id) {
+                asked.failed = result.is_err();
+                asked.answer = Some(shown::clean(&match result {
+                    Ok(text) => text,
+                    Err(error) => error.to_string(),
+                }));
+            }
+        });
+        true
+    }
+
+    pub(crate) fn forget_request(&self, id: i64) {
+        lock(&self.requests).retain(|asked| asked.id != id || asked.answer.is_none());
     }
 
     pub(crate) fn rooms(&self) -> Vec<Arc<Room>> {

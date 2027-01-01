@@ -792,6 +792,9 @@ impl Conversation {
                 let home = self.home.clone();
                 let workspace = self.options.workspace.clone();
                 thread::spawn(move || {
+                    let message = format!(
+                        "Turn what this conversation agreed on into tasks. Leave out what is already done.\n\n{message}"
+                    );
                     let result = propose_cards(&home, &workspace, &message);
                     let _ = sender.send(result.map_err(|error| error.to_string()));
                 });
@@ -829,9 +832,13 @@ impl Conversation {
     }
 }
 
-/// Hand the conversation to an intake agent. The new cards copy the checks of the latest card of
+/// Hand a request to an intake agent, which only proposes cards. The new cards copy the checks of the latest card of
 /// the same repository, because a card without checks has no evidence.
-fn propose_cards(home: &Home, workspace: &Path, message: &str) -> Result<String, CoordinatorError> {
+pub fn propose_cards(
+    home: &Home,
+    workspace: &Path,
+    message: &str,
+) -> Result<String, CoordinatorError> {
     let mut store = home.store()?;
     let like = store
         .list()?
@@ -857,16 +864,13 @@ fn propose_cards(home: &Home, workspace: &Path, message: &str) -> Result<String,
         .find(|role| role.id == "dona-zuzu")
         .or_else(|| roles.iter().find(|role| role.stage == Stage::Intake))
         .ok_or_else(|| CoordinatorError::refused("nenhum agente com `stage: intake`"))?;
-    let message = format!(
-        "Turn what this conversation agreed on into tasks. Leave out what is already done.\n\n{message}"
-    );
     let stop = AtomicBool::new(false);
     let intake = ask(
         &home.executor(),
         &mut store,
         &home.data,
         role,
-        &message,
+        message,
         &like,
         &stop,
     )?;
