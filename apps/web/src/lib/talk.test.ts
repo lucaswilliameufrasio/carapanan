@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Failure, post } from './api.ts';
-import { merge, type Entry, type Talk } from './talk.ts';
+import { type Entry, merge, type Talk } from './talk.ts';
 
 function news(total: number, entries: Entry[]): Talk {
   return { total, entries } as Talk;

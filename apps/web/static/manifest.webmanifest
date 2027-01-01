@@ -1,10 +1,10 @@
 {
-  "name": "Carapanã — protótipo Delivery 0",
+  "name": "Carapanã",
   "short_name": "Carapanã",
-  "description": "Protótipo local com dados simulados. Sem agente ou execução real.",
+  "description": "Conversas e cards dos seus agentes de código.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#191e24",
-  "theme_color": "#191e24",
+  "background_color": "#101115",
+  "theme_color": "#101115",
   "icons": [{ "src": "/mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
 }
