@@ -2,6 +2,7 @@
 
 use crate::{
     access::{self, Access},
+    evidence,
     hub::{Hub, Order, Room},
     page, shown,
 };
@@ -16,7 +17,7 @@ use axum::{
     },
     routing::{get, post},
 };
-use carapana_coordinator::{CoordinatorError, Device, Opening, Role, Task, TaskState};
+use carapana_coordinator::{CoordinatorError, Device, Opening, Role, Task, TaskEvent, TaskState};
 use futures_util::{Stream, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,6 +36,7 @@ const SETTLE: Duration = Duration::from_millis(60);
 /// How often an open stream checks that its device was not revoked.
 const RECHECK: Duration = Duration::from_secs(5);
 const DEVICE_SEEN_MS: i64 = 60 * 1000;
+const RECENT_EVENTS: usize = 80;
 
 #[derive(Clone)]
 struct Server {
@@ -92,7 +94,7 @@ async fn blocking<T: Send + 'static>(
     spawn_blocking(work).await.unwrap_or(Err(Failure::Internal))
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -114,7 +116,9 @@ pub(crate) fn router(hub: Arc<Hub>, access: Access, assets: PathBuf) -> Router {
         .route("/talks/{id}/events", get(events))
         .route("/talks/{id}/changes", get(changes))
         .route("/cards/{id}", get(card))
+        .route("/cards/{id}/files/{*path}", get(card_file))
         .route("/cards/{id}/{decision}", post(decide))
+        .route("/agents/{id}", get(agent))
         .route("/devices/{id}/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(server.clone(), paired));
     Router::new()
@@ -240,6 +244,14 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
             "cards": tasks.iter().rev().map(card_line).collect::<Vec<_>>(),
             "agents": roles.iter().map(role_line).collect::<Vec<_>>(),
             "projects": projects,
+            "events": store
+                .events_since(0)?
+                .iter()
+                .rev()
+                .filter(|event| event.kind != "check")
+                .take(RECENT_EVENTS)
+                .map(event_line)
+                .collect::<Vec<_>>(),
             "devices": store.devices()?,
             "device": device.id,
         })))
@@ -453,19 +465,9 @@ async fn card(State(server): State<Server>, Path(id): Path<i64>) -> Answer {
             .events_since(0)?
             .into_iter()
             .filter(|event| event.task_id == id)
-            .map(|event| {
-                json!({
-                    "at_ms": event.at_ms,
-                    "kind": event.kind,
-                    "detail": shown::clean(&event.detail),
-                })
-            })
+            .map(|event| event_line(&event))
             .collect();
-        let evidence = hub
-            .home
-            .data
-            .join("coordinator-evidence")
-            .join(format!("task-{id}"));
+        let evidence = evidence_folder(hub, id);
         let read = |name: &str| {
             std::fs::read_to_string(evidence.join(name))
                 .ok()
@@ -479,7 +481,50 @@ async fn card(State(server): State<Server>, Path(id): Path<i64>) -> Answer {
         card["plan"] = json!(read("plan.md"));
         card["report"] = json!(read("report.md"));
         card["feedback"] = json!(read("feedback.md"));
+        card["files"] = json!(evidence::list(&evidence, task.attempts));
         Ok(Json(card))
+    })
+    .await
+}
+
+fn evidence_folder(hub: &Hub, card: i64) -> PathBuf {
+    hub.home
+        .data
+        .join("coordinator-evidence")
+        .join(format!("task-{card}"))
+}
+
+fn event_line(event: &TaskEvent) -> Value {
+    json!({
+        "card": event.task_id,
+        "at_ms": event.at_ms,
+        "kind": event.kind,
+        "detail": shown::clean(&event.detail),
+    })
+}
+
+async fn card_file(
+    State(server): State<Server>,
+    Path((id, path)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    blocking(move || {
+        let folder = evidence_folder(&server.hub, id);
+        Ok(evidence::file(&folder, &path, &headers))
+    })
+    .await
+}
+
+async fn agent(State(server): State<Server>, Path(id): Path<String>) -> Answer {
+    blocking(move || {
+        let roles = server.hub.home.roles()?;
+        let role = roles
+            .iter()
+            .find(|role| role.id == id)
+            .ok_or(Failure::NotFound)?;
+        let mut line = role_line(role);
+        line["instructions"] = json!(shown::clean(&role.instructions));
+        Ok(Json(line))
     })
     .await
 }

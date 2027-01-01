@@ -7,6 +7,7 @@
 
 mod access;
 mod api;
+mod evidence;
 mod hub;
 mod page;
 mod shown;
@@ -29,7 +30,11 @@ pub struct Options {
 /// The server without a socket, so tests can call it.
 pub fn router(home: Home, options: &Options) -> Result<axum::Router, CoordinatorError> {
     let access = Access::new(options.listen, &options.origins)?;
-    Ok(api::router(Hub::new(home)?, access, options.assets.clone()))
+    Ok(api::router(
+        Hub::new(home, api::now_ms().unsigned_abs())?,
+        access,
+        options.assets.clone(),
+    ))
 }
 
 /// Serve until the process is asked to stop.

@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -372,4 +372,56 @@ async fn a_card_is_decided_once_and_hides_what_it_should() {
         site.get(&cookie, "/api/cards/999").await.status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn evidence_is_only_what_a_browser_cannot_run_and_never_leaves_the_card() {
+    let site = site("evidence");
+    let cookie = site.paired().await;
+    let artifacts = site
+        .home
+        .data
+        .join("coordinator-evidence/task-1/attempt-0/artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    for (name, content) in [
+        ("tela.png", "0123456789"),
+        (
+            "log.txt",
+            "ok\nAuthorization: Bearer abcdefghijklmnop1234567890",
+        ),
+        ("pagina.html", "<script>1</script>"),
+        ("figura.svg", "<svg/>"),
+    ] {
+        fs::write(artifacts.join(name), content).unwrap();
+    }
+    symlink(site.folder.join("segredo.txt"), artifacts.join("link.txt")).unwrap();
+    symlink(&site.folder, artifacts.join("pasta")).unwrap();
+
+    let base = "/api/cards/1/files/attempt-0/artifacts";
+    let text = site.get(&cookie, &format!("{base}/log.txt")).await;
+    let text = to_bytes(text.into_body(), 1000).await.unwrap();
+    assert_eq!(&text[..], "ok\n[conteúdo protegido]".as_bytes());
+    for path in [
+        "link.txt",
+        "pasta/segredo.txt",
+        "pagina.html",
+        "figura.svg",
+        "..%2F..%2F..%2F..%2Fcoordinator.sqlite3",
+    ] {
+        let status = site.get(&cookie, &format!("{base}/{path}")).await.status();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let unpaired = site.get("", &format!("{base}/log.txt")).await;
+    assert_eq!(unpaired.status(), StatusCode::UNAUTHORIZED);
+
+    let piece = Request::get(format!("{base}/tela.png"))
+        .header(header::HOST, "127.0.0.1:7979")
+        .header(header::COOKIE, &cookie)
+        .header(header::RANGE, "bytes=2-4")
+        .body(Body::empty())
+        .unwrap();
+    let piece = site.call(piece).await;
+    assert_eq!(piece.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(piece.headers()[header::CONTENT_RANGE], "bytes 2-4/10");
+    assert_eq!(&to_bytes(piece.into_body(), 100).await.unwrap()[..], b"234");
 }

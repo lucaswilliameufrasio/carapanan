@@ -22,7 +22,6 @@ pub(crate) struct Hub {
     rooms: Mutex<Rooms>,
 }
 
-#[derive(Default)]
 struct Rooms {
     last: u64,
     open: BTreeMap<u64, Arc<Room>>,
@@ -59,11 +58,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
-    pub(crate) fn new(home: Home) -> Result<Arc<Self>, CoordinatorError> {
+    pub(crate) fn new(home: Home, first_id: u64) -> Result<Arc<Self>, CoordinatorError> {
         Ok(Arc::new(Self {
             store: Mutex::new(home.store()?),
             home,
-            rooms: Mutex::default(),
+            rooms: Mutex::new(Rooms {
+                // An address kept by a browser must not lead to another conversation after the
+                // server starts again.
+                last: first_id,
+                open: BTreeMap::new(),
+            }),
         }))
     }
 
