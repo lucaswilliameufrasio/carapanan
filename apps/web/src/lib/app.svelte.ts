@@ -105,7 +105,6 @@ class App {
   message = $state('');
   theme = $state<Theme>('system');
   dark = $state(false);
-  inset = $state(false);
   /** Messages not sent yet, by conversation. Never written to disk. */
   drafts = $state<Record<number, string>>({});
   /** Latest event the operator has seen. */
@@ -114,7 +113,6 @@ class App {
   start() {
     const theme = remembered('carapana-theme');
     this.theme = theme === 'light' || theme === 'dark' ? theme : 'system';
-    this.inset = remembered('carapana-inset') === '1';
     this.seen = Number(remembered('carapana-seen') ?? 0);
     this.paint();
   }
@@ -129,11 +127,6 @@ class App {
     this.theme = theme;
     remember('carapana-theme', theme);
     this.paint();
-  }
-
-  setInset(inset: boolean) {
-    this.inset = inset;
-    remember('carapana-inset', inset ? '1' : '0');
   }
 
   markSeen() {

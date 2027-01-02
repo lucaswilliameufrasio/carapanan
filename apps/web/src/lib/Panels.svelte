@@ -107,14 +107,6 @@
     {#each PAGES.slice(4) as [label, path, icon] (path)}
       <Option {icon} {label} onclick={() => visit(resolve(path))} />
     {/each}
-    <Option
-      icon={app.inset ? 'Check' : 'Monitor'}
-      label={app.inset ? 'Remover margem superior' : 'Reservar espaço para a barra do navegador'}
-      onclick={() => {
-        app.setInset(!app.inset);
-        close();
-      }}
-    />
   </Modal>
 {:else if app.panel === 'projects'}
   <Modal title="Projetos" {close}>

@@ -2300,8 +2300,7 @@ body:has(.studio) {
   position: fixed;
   inset: var(--top) 0 auto;
   height: var(--view);
-  padding: max(env(safe-area-inset-top), var(--extra, 0px)) env(safe-area-inset-right) var(--safe)
-    env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--safe) env(safe-area-inset-left);
   display: flex;
   flex-direction: column;
 }
@@ -2327,14 +2326,9 @@ main:is([data-page="7"], [data-page="8"], [data-page="9"]) {
 dialog {
   --pad: 20px;
   padding: 0 var(--pad) var(--pad);
-  top: calc(var(--top) + max(var(--extra, 0px), env(safe-area-inset-top)));
+  top: calc(var(--top) + env(safe-area-inset-top));
   bottom: calc(100% - var(--view) - var(--top) + var(--safe));
-  max-height: calc(
-    var(--view) -
-    max(var(--extra, 0px), env(safe-area-inset-top)) -
-    var(--safe) -
-    20px
-  );
+  max-height: calc(var(--view) - env(safe-area-inset-top) - var(--safe) - 20px);
   overscroll-behavior: contain;
   scroll-padding: 68px 0 12px;
 }
@@ -3793,4 +3787,55 @@ dialog:has(#results) input {
 }
 .meter + .row {
   margin-top: 14px;
+}
+/* On a phone the page itself scrolls, except in a conversation. A browser only moves its own bar,
+   and only puts the page back in place under it, when the page scrolls. */
+@media (pointer: coarse), (max-width: 650px) {
+  html:not(:has(.studio)) {
+    overflow: visible;
+    scroll-padding: 72px 0 calc(76px + var(--safe));
+  }
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+  body:not(:has(.studio)) {
+    display: block;
+    position: static;
+    height: auto;
+    min-height: 100dvh;
+    padding-bottom: 0;
+  }
+  body:not(:has(.studio)) header {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+  }
+  main:not(:has(.studio)) {
+    overflow: visible;
+    padding-bottom: calc(30px + var(--safe));
+  }
+}
+@media (max-width: 650px) {
+  body:not(:has(.studio)) header {
+    display: flex;
+    gap: 0;
+    height: 56px;
+    padding: 0;
+    border: 0;
+  }
+  body:not(:has(.studio)) header > :is(.flex, .tools) {
+    height: 100%;
+  }
+  body:not(:has(.studio)) header > .flex {
+    flex: 1;
+  }
+  body:not(:has(.studio)) nav {
+    position: fixed;
+    inset: auto 0 0;
+    height: calc(62px + var(--safe));
+    padding-bottom: var(--safe);
+  }
+  main:not(:has(.studio)) {
+    padding-bottom: calc(92px + var(--safe));
+  }
 }

@@ -10,7 +10,6 @@
 
   let { children } = $props();
   let main = $state<HTMLElement>();
-  let bar = $state(0);
   const REFRESH_MS = 4000;
 
   const pairing = $derived(page.url.pathname === '/parear');
@@ -40,17 +39,16 @@
   // The browser bar and the keyboard can move or shrink only the visible part of the page.
   function fit() {
     const view = window.visualViewport;
-    if (view && view.scale !== 1) {
+    // Firefox on Android reports 1.0000001 when nothing is zoomed.
+    if (view && Math.abs(view.scale - 1) > 0.01) {
       return;
     }
     const height = Math.floor(view?.height ?? innerHeight);
-    bar = app.inset ? Math.min(56, Math.floor(height / 5)) : 0;
     const root = document.documentElement.style;
-    root.setProperty('--extra', `${bar}px`);
     root.setProperty('--top', `${Math.max(0, view?.offsetTop ?? 0)}px`);
     root.setProperty('--view', `${height}px`);
-    document.body.classList.toggle('low', height - bar < 490);
-    document.body.classList.toggle('tiny', height - bar < 245);
+    document.body.classList.toggle('low', height < 490);
+    document.body.classList.toggle('tiny', height < 245);
   }
 
   $effect(() => {

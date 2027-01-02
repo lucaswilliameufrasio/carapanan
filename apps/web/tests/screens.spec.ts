@@ -189,3 +189,38 @@ test('a question about one card does not follow to another', async ({ page }) =>
   await expect(page.getByRole('heading', { name: 'feat: entrega 3' })).toBeVisible();
   await expect(page.getByRole('dialog')).toBeHidden();
 });
+
+test('on a phone the page itself scrolls, and its bars stay in place', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  await computer(page);
+  await page.goto('/cards/3');
+  await expect(page.getByRole('heading', { name: 'Etapas' })).toBeVisible();
+  await page.evaluate(() => scrollTo(0, 200));
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Busca geral' })).toBeInViewport({ ratio: 1 });
+  const menu = page.getByRole('navigation', { name: 'Principal' });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const bottom = await menu.evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(bottom).toBe(500);
+  await menu.getByRole('link', { name: 'Cards' }).click();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+});
+
+test('a conversation follows the screen when the browser reports an inexact zoom', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await computer(page);
+  await page.goto('/sessoes');
+  await page.locator('main a[href^="/sessoes/"]').first().click();
+  const message = page.getByPlaceholder('Mensagem ou / para comandos');
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => {
+    Object.defineProperty(VisualViewport.prototype, 'scale', { get: () => 1.0000001192 });
+  });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() => page.evaluate(() => document.body.getBoundingClientRect().bottom))
+    .toBe(390);
+});
