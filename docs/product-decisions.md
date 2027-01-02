@@ -1817,3 +1817,19 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
   trechos do código para fora com um toque.
 - Limites: as buscas podem conter partes da ideia, e a pesquisa vê o resumo da busca, não a página
   inteira.
+
+## PD-78 — Uma checagem que falha roda mais uma vez antes de voltar ao agente
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador.
+
+- Motivo: no piloto, seis checagens de testes falharam em cinco cards, e cinco delas eram o navegador
+  que não conseguiu tirar um print. Cada uma gastou uma tentativa do agente, e uma chamou o operador.
+- A repetição é uma só, no mesmo commit, e vale também para a base. Não há repetição quando o tempo
+  acaba ou quando a checagem deixa arquivos sem commit.
+- Passar na segunda vez conta como aprovado, mas nunca fica escondido: o card, o relatório e o resumo
+  dizem que a checagem é instável, e o registro da falha fica guardado.
+- A mudança pode ser a causa da instabilidade. Por isso o revisor recebe o registro da falha.
+- Limites: uma checagem que falha de verdade demora o dobro. Arquivos ignorados pelo Git e provas da
+  primeira vez continuam lá na segunda, então ela não começa do zero.

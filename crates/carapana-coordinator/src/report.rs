@@ -4,6 +4,7 @@ use crate::{
     store::{Task, TaskEvent, TaskState},
 };
 use std::{
+    collections::BTreeMap,
     fmt::Write,
     fs,
     path::{Path, PathBuf},
@@ -14,6 +15,8 @@ pub(crate) struct CheckResult {
     pub(crate) ending: String,
     pub(crate) passed: bool,
     pub(crate) log: PathBuf,
+    /// It failed and then passed on the same commit. This is the log of the failure.
+    pub(crate) unstable: Option<PathBuf>,
 }
 
 /// An approval and the reasons given for it.
@@ -59,7 +62,12 @@ pub(crate) fn delivery_markdown(delivery: &Delivery<'_>) -> String {
         delivery.head
     );
     for check in delivery.checks {
-        let _ = writeln!(text, "- `{}`: {}", check.script, check.ending);
+        let unstable = if check.unstable.is_some() {
+            " (instável: falhou e passou ao repetir, sem mudar o código)"
+        } else {
+            ""
+        };
+        let _ = writeln!(text, "- `{}`: {}{unstable}", check.script, check.ending);
     }
     for judgement in delivery.judgements {
         let _ = writeln!(
@@ -196,5 +204,15 @@ pub fn summary_markdown(tasks: &[Task], events: &[TaskEvent], days: u32) -> Stri
         count("delivered"),
         count("needs_operator")
     );
+    let mut unstable = BTreeMap::new();
+    for event in events.iter().filter(|event| event.kind == "unstable") {
+        *unstable.entry(event.detail.as_str()).or_insert(0) += 1;
+    }
+    if !unstable.is_empty() {
+        text.push_str("\n## Checagens instáveis\n\n");
+        for (script, times) in unstable {
+            let _ = writeln!(text, "- `{script}`: {times} vez(es)");
+        }
+    }
     text
 }

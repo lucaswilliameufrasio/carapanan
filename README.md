@@ -178,6 +178,8 @@ carapanan work report --days 7
 - Uma checagem pode deixar vídeos, prints e medições em `$CARAPANA_EVIDENCE`.
 - `--setup` prepara a worktree com rede; `--check` roda sem rede. Os dois veem uma home vazia.
 - `--pull-request` envia a branch e abre a PR depois da verificação.
+- Uma checagem que falha roda mais uma vez no mesmo commit. Se passar, a entrega segue, e o relatório e
+  o card dizem que ela é instável.
 - Falha volta ao mesmo agente até três vezes. Depois, ou se o login ou a cota acabar, ele para.
 - Mudança em configuração de agente ou de CI sempre espera você.
 - As aprovações vêm do terminal ou de um aparelho pareado; elas não provam que foi uma pessoa.

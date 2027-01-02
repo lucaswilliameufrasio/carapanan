@@ -383,6 +383,36 @@ fn an_unavailable_plan_pauses_and_keeps_the_task_ready() {
 }
 
 #[test]
+fn a_check_that_fails_once_does_not_go_back_to_the_builder() {
+    let fixture = Fixture::new();
+    // Fails on the first run of each commit it has not seen yet.
+    let seen = "$CARAPANA_EVIDENCE/seen";
+    let check = format!("test -e {seen} || {{ touch {seen}; echo no-screenshot; exit 3; }}");
+    let id = fixture.propose("A", &check);
+    fixture.approve(id);
+    let agents = Script::new(&[NEW], &[approved()]);
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::Verified)
+    );
+    assert_eq!(agents.prompts.borrow().len(), 1);
+    assert!(!agents.leads.borrow()[0].contains("no-screenshot"));
+    // The reviewer says if the change can be the cause.
+    assert!(agents.reviews.borrow()[0].contains("no-screenshot"));
+    let evidence = fixture
+        .data()
+        .join(format!("coordinator-evidence/task-{id}"));
+    assert!(evidence.join("attempt-1/check-1-first.log").exists());
+    let report = fs::read_to_string(evidence.join("report.md")).unwrap();
+    assert!(report.contains("exit 0 (instável"));
+    let events = coordinator.store().events_since(0).unwrap();
+    // Once before the change and once after it.
+    let summary = summary_markdown(&coordinator.store().list().unwrap(), &events, 1);
+    assert!(summary.contains(&format!("- `{check}`: 2 vez(es)")));
+}
+
+#[test]
 fn it_gives_up_after_the_attempt_limit() {
     let fixture = Fixture::new();
     let id = fixture.propose("A", "false");
