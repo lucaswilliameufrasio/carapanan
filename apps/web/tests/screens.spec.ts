@@ -1,5 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
-import { computer } from './computer';
+import { card, computer } from './computer';
 
 const SIZES = [
   [1440, 900],
@@ -354,4 +354,23 @@ test('an idea is researched first and then becomes cards', async ({ page }) => {
   await expect.poll(() => fake.sent.length).toBe(2);
   const text = 'Salvar o carrinho\n\n# Pesquisa já feita\n\n**Vale a pena**';
   expect(fake.sent[1]).toEqual({ path: 'requests', body: { project, text } });
+});
+
+test('a check that only passed when repeated says so', async ({ page }) => {
+  const fake = await computer(page);
+  const kinds = [
+    ['unstable', 'npm test'],
+    ['lead', 'Muriçoca: go on'],
+    ['unstable', 'cargo test'],
+    ['check', 'npm test: exit 0'],
+    ['check', 'cargo test: exit 0'],
+  ];
+  const events = kinds.map(([kind, detail]) => ({ card: 1, at_ms: 1, kind, detail }));
+  fake.overview.cards = [card(1, 'verified', { events })];
+  await page.goto('/cards/1');
+  await page.getByRole('button', { name: 'Checagens' }).click();
+  await expect(page.locator('.line', { hasText: 'cargo test' })).toContainText('Instável');
+  await expect(page.locator('.line', { hasText: 'npm test' })).toContainText('Passou');
+  await page.setViewportSize({ width: 667, height: 320 });
+  await fits(page, 'checks');
 });

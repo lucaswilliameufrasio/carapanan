@@ -148,7 +148,6 @@ export async function computer(page: Page): Promise<Computer> {
       const found = (fake.overview.cards as { id: number }[]).find((one) => one.id === id);
       return route.fulfill({
         json: {
-          ...found,
           request: 'Pedido <b>completo</b>',
           checks: ['npm test'],
           commit: null,
@@ -157,6 +156,7 @@ export async function computer(page: Page): Promise<Computer> {
           report: null,
           feedback: null,
           files: [],
+          ...found,
         },
       });
     }

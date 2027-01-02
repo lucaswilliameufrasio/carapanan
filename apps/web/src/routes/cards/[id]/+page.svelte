@@ -61,10 +61,14 @@
   const checks = $derived.by(() => {
     const events = card?.events ?? [];
     const start = events.findLastIndex((event) => event.kind === 'lead');
-    return events
-      .slice(start + 1)
+    const last = events.slice(start + 1);
+    const unstable = last.filter((event) => event.kind === 'unstable').map((event) => event.detail);
+    return last
       .filter((event) => event.kind === 'check')
-      .map((event) => check(event.detail));
+      .map((event) => ({
+        ...check(event.detail),
+        unstable: unstable.some((script) => event.detail.startsWith(`${script}: `)),
+      }));
   });
   const steps = $derived.by(() => {
     const events = card?.events ?? [];
@@ -214,10 +218,10 @@
       {:else if tab === 1}
         <div class="panel pad">
           <h3 aria-level="2">Checagens</h3>
-          {#each checks as { command, passed }, index (index)}
+          {#each checks as { command, passed, unstable }, index (index)}
             <div class="line">
               <code class="grow">{command}</code>
-              <Badge label={passed ? ['Passou', 0] : ['Falhou', 1]} />
+              <Badge label={unstable ? ['Instável', 1] : passed ? ['Passou', 0] : ['Falhou', 1]} />
             </div>
           {:else}
             {#each card.checks as command, index (index)}
@@ -227,6 +231,9 @@
               </div>
             {/each}
           {/each}
+          {#if checks.some((one) => one.unstable)}
+            <p class="meta">Instável: falhou e passou ao repetir, sem mudar o código.</p>
+          {/if}
           {#if card.attempts}<p class="meta">Tentativas: {card.attempts}</p>{/if}
         </div>
       {:else if tab === 2}
