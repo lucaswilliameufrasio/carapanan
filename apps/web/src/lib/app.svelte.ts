@@ -1,7 +1,7 @@
 import { goto } from '$app/navigation';
 import { Failure, get, post } from './api.ts';
-import type { Talk, TalkState } from './talk.ts';
-import { type CardState, folderName } from './words.ts';
+import type { Engine, Talk, TalkState } from './talk.ts';
+import { type CardState, ENGINES, folderName } from './words.ts';
 
 export type Card = {
   id: number;
@@ -31,6 +31,7 @@ export type OpenTalk = {
   title: string | null;
   workspace: string;
   agent: string | null;
+  engine: Engine;
   card: number | null;
   state: TalkState;
   queued: number;
@@ -41,6 +42,7 @@ export type SavedTalk = {
   title: string;
   workspace: string;
   agent: string | null;
+  engine: Engine;
   updated_at_ms: number;
 };
 export type Overview = {
@@ -57,6 +59,7 @@ export type Overview = {
 export type Wanted = {
   workspace?: string;
   agent?: string | null;
+  engine?: Engine;
   session?: string;
   card?: number;
   trust?: boolean;
@@ -179,8 +182,9 @@ class App {
     return this.data.agents.find((agent) => agent.id === id);
   }
 
-  agentName(id: string | null | undefined): string {
-    return this.agent(id)?.name ?? 'Claude Code';
+  /** The agent, or the program that answers when there is none. */
+  agentName(id: string | null | undefined, engine: Engine = 'claude'): string {
+    return this.agent(id)?.name ?? ENGINES[engine];
   }
 
   ofStage(stage: string): Agent | undefined {

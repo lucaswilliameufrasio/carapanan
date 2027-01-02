@@ -377,7 +377,7 @@ fn draw_conversation(frame: &mut Frame<'_>, area: Rect, app: &mut App, colors: &
         frame.render_widget(
             wrapped(vec![
                 Line::default(),
-                "Converse com o Claude Code nesta pasta.".into(),
+                format!("Converse com o {} nesta pasta.", app.talk.engine.name()).into(),
                 Line::styled(
                     "Ele usa o seu plano e pergunta antes de mudar algo.",
                     colors.muted,
@@ -599,15 +599,17 @@ fn draw_panel(frame: &mut Frame<'_>, body: Rect, app: &mut App, colors: &Colors)
             HELP.map(str::to_owned).to_vec(),
             usize::MAX,
         ),
-        Panel::Models(row) => (
-            " Modelo · Enter escolhe · Esc fecha ",
-            app.talk
-                .models
-                .iter()
-                .map(|model| format!("{}  {}", model.name, model.description))
-                .collect(),
-            *row,
-        ),
+        Panel::Models(row) => {
+            let row = *row;
+            (
+                " Modelo · Enter escolhe · Esc fecha ",
+                app.models()
+                    .iter()
+                    .map(|model| format!("{}  {}", model.name, model.description))
+                    .collect(),
+                row,
+            )
+        }
         Panel::Efforts(row) => {
             let row = *row;
             (
@@ -621,7 +623,7 @@ fn draw_panel(frame: &mut Frame<'_>, body: Rect, app: &mut App, colors: &Colors)
             app.chats
                 .iter()
                 .map(|chat| {
-                    let agent = chat.agent.as_deref().unwrap_or("Claude Code");
+                    let agent = chat.agent.as_deref().unwrap_or(chat.engine.name());
                     format!("{}  ({agent})", chat.title)
                 })
                 .collect(),

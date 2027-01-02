@@ -17,7 +17,9 @@ use axum::{
     },
     routing::{get, post},
 };
-use carapana_coordinator::{CoordinatorError, Device, Opening, Role, Task, TaskEvent, TaskState};
+use carapana_coordinator::{
+    CoordinatorError, Device, Engine, Opening, Role, Task, TaskEvent, TaskState,
+};
 use futures_util::{Stream, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -238,6 +240,7 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
                     "title": shown::clean(&chat.title),
                     "workspace": chat.workspace,
                     "agent": chat.agent,
+                    "engine": chat.engine,
                     "updated_at_ms": chat.updated_at_ms,
                 })
             })
@@ -293,6 +296,8 @@ struct OpenTalk {
     /// Folder of a new conversation.
     workspace: Option<PathBuf>,
     agent: Option<String>,
+    #[serde(default)]
+    engine: Engine,
     /// Saved session to continue.
     session: Option<String>,
     card: Option<i64>,
@@ -345,13 +350,14 @@ async fn open(State(server): State<Server>, Json(wanted): Json<OpenTalk>) -> Ans
                 agent: chat
                     .as_ref()
                     .map_or(wanted.agent, |chat| chat.agent.clone()),
+                engine: chat.as_ref().map_or(wanted.engine, |chat| chat.engine),
                 title: chat.as_ref().map(|chat| chat.title.clone()),
                 resume: chat.map(|chat| chat.session),
                 trusted,
                 ..Opening::default()
             }
         };
-        hub.home.executor().ready()?;
+        hub.home.ready(opening.engine)?;
         Ok(Json(json!({ "id": hub.open(opening)?.id })))
     })
     .await

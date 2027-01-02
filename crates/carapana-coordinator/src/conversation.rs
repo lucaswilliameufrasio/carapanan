@@ -5,10 +5,11 @@ use crate::{
     CoordinatorError,
     agent::ClaudeExecutor,
     chat::{
-        ChatEvent, ChatMode, ChatOptions, ClaudeChat, Model, Permission, SlashCommand,
+        ChatEvent, ChatMode, ChatOptions, ClaudeChat, Engine, Model, Permission, SlashCommand,
         session_history, workspace_changes,
     },
     intake::ask,
+    opencode::OpenCodeChat,
     role::{Role, Stage, load_roles},
     runner::now_ms,
     store::{Chat, Store, TaskState},
@@ -89,9 +90,67 @@ pub enum Action {
     ProposeCards(String),
 }
 
+/// The running program behind a conversation.
+pub enum LiveChat {
+    Claude(ClaudeChat),
+    OpenCode(OpenCodeChat),
+}
+
+impl LiveChat {
+    fn start(home: &Home, engine: Engine, options: &ChatOptions) -> Result<Self, CoordinatorError> {
+        Ok(match engine {
+            Engine::Claude => Self::Claude(ClaudeChat::start(&home.executor(), options)?),
+            Engine::OpenCode => Self::OpenCode(OpenCodeChat::start(&home.opencode, options)?),
+        })
+    }
+
+    fn poll(&self) -> Option<ChatEvent> {
+        match self {
+            Self::Claude(chat) => chat.poll(),
+            Self::OpenCode(chat) => chat.poll(),
+        }
+    }
+
+    fn send(&mut self, text: &str) -> Result<(), CoordinatorError> {
+        match self {
+            Self::Claude(chat) => chat.send(text),
+            Self::OpenCode(chat) => chat.send(text),
+        }
+    }
+
+    fn answer(&mut self, permission: &Permission, allow: bool) -> Result<(), CoordinatorError> {
+        match self {
+            Self::Claude(chat) => chat.answer(permission, allow),
+            Self::OpenCode(chat) => chat.answer(permission, allow),
+        }
+    }
+
+    fn interrupt(&mut self) -> Result<(), CoordinatorError> {
+        match self {
+            Self::Claude(chat) => chat.interrupt(),
+            Self::OpenCode(chat) => chat.interrupt(),
+        }
+    }
+
+    fn set_mode(&mut self, mode: ChatMode) -> Result<(), CoordinatorError> {
+        match self {
+            Self::Claude(chat) => chat.set_mode(mode),
+            Self::OpenCode(chat) => chat.set_mode(mode),
+        }
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<(), CoordinatorError> {
+        match self {
+            Self::Claude(chat) => chat.set_model(model),
+            Self::OpenCode(chat) => chat.set_model(model),
+        }
+    }
+}
+
 /// The state of a conversation and its rules, without any process.
 #[derive(Debug, Default)]
 pub struct Talk {
+    pub engine: Engine,
     pub entries: Vec<Entry>,
     pub queue: VecDeque<Queued>,
     /// The queue waits for the operator.
@@ -105,6 +164,8 @@ pub struct Talk {
     pub effort: Option<String>,
     pub models: Vec<Model>,
     pub commands: Vec<SlashCommand>,
+    /// When the models or the commands last changed. They can be hundreds, so they are sent once.
+    pub offered: u64,
     pub quota: Option<Quota>,
     pub proposing: bool,
     counter: u64,
@@ -135,6 +196,7 @@ impl Talk {
             ChatEvent::Ready { models, commands } => {
                 self.models = models;
                 self.commands = commands;
+                self.offered = self.count();
             }
             ChatEvent::Session { model, .. } | ChatEvent::Model(model) => self.model = model,
             ChatEvent::Mode(mode) => self.mode = mode,
@@ -180,12 +242,13 @@ impl Talk {
             }
             ChatEvent::TurnEnded { interrupted, error } => self.end_turn(interrupted, error),
             ChatEvent::Refused(reason) => {
-                self.notice(format!("O Claude Code recusou: {reason}"));
+                self.notice(format!("O {} recusou: {reason}", self.engine.name()));
             }
             ChatEvent::Closed(reason) => {
                 self.stop_everything();
                 self.notice(format!(
-                    "O Claude Code fechou. A próxima mensagem abre a conversa de novo. {reason}"
+                    "O {} fechou. A próxima mensagem abre a conversa de novo. {reason}",
+                    self.engine.name()
                 ));
             }
         }
@@ -257,7 +320,7 @@ impl Talk {
             return;
         }
         if let Some(error) = error {
-            self.notice(format!("O Claude Code parou: {error}"));
+            self.notice(format!("O {} parou: {error}", self.engine.name()));
             self.hold_queue();
         } else if interrupted {
             self.notice("Interrompido.");
@@ -412,9 +475,14 @@ impl Talk {
     pub fn set_mode(&mut self, mode: ChatMode) {
         self.mode = mode;
         self.actions.push(Action::Mode(mode));
+        if self.busy && self.engine == Engine::OpenCode {
+            self.notice(
+                "O OpenCode pode terminar esta resposta no modo anterior. Pare o agente para valer já.",
+            );
+        }
     }
 
-    /// The name on the screen changes when Claude Code accepts it.
+    /// The name on the screen changes when the agent accepts it.
     pub fn set_model(&mut self, model: &str) {
         self.actions.push(Action::Model(model.to_owned()));
     }
@@ -496,13 +564,15 @@ impl Talk {
     }
 }
 
-/// Where the operator's data and the Claude Code binary are.
+/// Where the operator's data and the programs that answer are.
 #[derive(Clone, Debug)]
 pub struct Home {
     pub data: PathBuf,
     /// Where Claude Code keeps its sessions.
     pub claude: PathBuf,
     pub program: String,
+    /// The OpenCode binary.
+    pub opencode: String,
 }
 
 impl Home {
@@ -514,7 +584,22 @@ impl Home {
             data,
             claude,
             program: "claude".into(),
+            opencode: "opencode".into(),
         })
+    }
+
+    /// Refuse early, with what to do, when the program cannot answer.
+    pub fn ready(&self, engine: Engine) -> Result<(), CoordinatorError> {
+        match engine {
+            Engine::Claude => self.executor().ready(),
+            Engine::OpenCode => std::process::Command::new(&self.opencode)
+                .arg("--version")
+                .output()
+                .map(|_| ())
+                .map_err(|error| {
+                    CoordinatorError::refused(format!("could not start {}: {error}", self.opencode))
+                }),
+        }
     }
 
     pub fn store(&self) -> Result<Store, CoordinatorError> {
@@ -540,6 +625,7 @@ pub struct Opening {
     pub workspace: PathBuf,
     /// The agent's document name without `.md`.
     pub agent: Option<String>,
+    pub engine: Engine,
     /// Session to continue.
     pub resume: Option<String>,
     pub title: Option<String>,
@@ -581,7 +667,7 @@ impl Opening {
     }
 }
 
-/// A conversation with its Claude Code process, opened again whenever it is needed.
+/// A conversation with its process, opened again whenever it is needed.
 pub struct Conversation {
     pub talk: Talk,
     pub title: Option<String>,
@@ -590,7 +676,7 @@ pub struct Conversation {
     home: Home,
     store: Store,
     options: ChatOptions,
-    chat: Option<ClaudeChat>,
+    chat: Option<LiveChat>,
     proposal: Option<Receiver<Result<String, String>>>,
     used: Instant,
 }
@@ -599,6 +685,7 @@ impl Conversation {
     pub fn open(home: &Home, opening: Opening) -> Result<Self, CoordinatorError> {
         let mut conversation = Self {
             talk: Talk {
+                engine: opening.engine,
                 mode: opening.mode,
                 ..Talk::default()
             },
@@ -640,13 +727,20 @@ impl Conversation {
         }
         self.chat = None;
         self.card = None;
+        let previous = self.talk.engine;
         self.talk = Talk {
+            engine: chat.as_ref().map_or(self.talk.engine, |chat| chat.engine),
             mode: self.options.mode,
-            effort: self.options.effort.clone(),
             // A version already shown must not come back with other content.
             counter: self.talk.counter,
             ..Talk::default()
         };
+        // Each program has its own model and effort names.
+        if self.talk.engine != previous {
+            self.options.model = None;
+            self.options.effort = None;
+        }
+        self.talk.effort.clone_from(&self.options.effort);
         self.options.resume = chat.as_ref().map(|chat| chat.session.clone());
         self.title = chat.as_ref().map(|chat| chat.title.clone());
         if let Some(chat) = chat {
@@ -673,7 +767,7 @@ impl Conversation {
     }
 
     /// Give back the process of a conversation nobody used for a while. The next message opens it.
-    pub fn rest(&mut self, after: Duration) -> Option<ClaudeChat> {
+    pub fn rest(&mut self, after: Duration) -> Option<LiveChat> {
         let idle = !self.talk.busy
             && self.talk.permissions.is_empty()
             && self.options.resume.is_some()
@@ -689,9 +783,14 @@ impl Conversation {
         self.store.chats(&self.options.workspace)
     }
 
-    fn start(&mut self) -> Result<&mut ClaudeChat, CoordinatorError> {
+    fn start(&mut self) -> Result<&mut LiveChat, CoordinatorError> {
         if self.chat.is_none() {
-            self.chat = Some(ClaudeChat::start(&self.home.executor(), &self.options)?);
+            self.chat = Some(LiveChat::start(
+                &self.home,
+                self.talk.engine,
+                &self.options,
+            )?);
+            self.options.replay = false;
         }
         self.chat
             .as_mut()
@@ -700,7 +799,7 @@ impl Conversation {
 
     fn receive(&mut self) -> bool {
         let mut changed = false;
-        while let Some(event) = self.chat.as_ref().and_then(ClaudeChat::poll) {
+        while let Some(event) = self.chat.as_ref().and_then(LiveChat::poll) {
             changed = true;
             self.used = Instant::now();
             match &event {
@@ -739,6 +838,7 @@ impl Conversation {
             workspace: self.options.workspace.clone(),
             title: title.clone(),
             agent: self.agent.clone(),
+            engine: self.talk.engine,
             updated_at_ms: now_ms(),
         });
         if let Err(error) = saved {
@@ -780,9 +880,12 @@ impl Conversation {
             }
             Action::Model(model) => self.start()?.set_model(&model)?,
             Action::Effort(effort) => {
-                // Claude Code reads the effort only when it starts.
                 self.options.effort = Some(effort.clone());
-                self.talk.effort = Some(effort);
+                self.talk.effort = Some(effort.clone());
+                if let Some(LiveChat::OpenCode(chat)) = &mut self.chat {
+                    return chat.set_effort(&effort);
+                }
+                // Claude Code reads the effort only when it starts.
                 self.chat = None;
                 self.start()?;
             }
@@ -804,6 +907,9 @@ impl Conversation {
     }
 
     fn set_agent(&mut self, agent: Option<String>) -> Result<(), CoordinatorError> {
+        self.options.instructions_file = agent
+            .as_ref()
+            .map(|id| self.home.data.join("agents").join(format!("{id}.md")));
         self.options.instructions = match &agent {
             Some(id) => Some(
                 self.home
@@ -822,6 +928,10 @@ impl Conversation {
     }
 
     fn read_history(&mut self) {
+        if self.talk.engine == Engine::OpenCode {
+            self.options.replay = self.options.resume.is_some();
+            return;
+        }
         if let Some(session) = &self.options.resume {
             for event in session_history(&self.home.claude, session) {
                 self.talk.apply(event);

@@ -63,10 +63,11 @@ carapanan web pair --origin http://100.64.0.10:7979
 
 ## Converse no terminal
 
-Uma conversa com o Claude Code, no seu plano, com fila de mensagens e aprovação de cada ação:
+Uma conversa com o Claude Code, no seu plano, ou com o OpenCode, nas suas contas, com fila de mensagens e aprovação de cada ação:
 
 ```sh
 carapanan chat                       # nesta pasta
+carapanan chat --opencode            # com o OpenCode
 carapanan chat --agent dona-zuzu     # com um dos seus agentes
 carapanan chat --continue            # volta à última conversa desta pasta
 carapanan chat --card 12             # com o agente que fez o card 12
@@ -89,8 +90,10 @@ Aguardando você · Perguntar · claude-haiku-5-5 · plano 15% em 5h, 17% na sem
 
 - Com o agente ocupado, Enter põe a mensagem na fila. `/agora` interrompe e envia já. Esc para.
 - `/card` entrega a conversa à Dona Zuzu, que propõe cards. O projeto precisa já ter um card.
-- `/` lista os comandos, os do Claude Code também. `/ajuda` mostra as teclas.
+- `/` lista os comandos, os do agente também. `/modelo TEXTO` filtra os modelos. `/ajuda` mostra as teclas.
 - Shift+Tab troca entre Planejar, Perguntar e Editar.
+- O OpenCode sozinho executa sem perguntar. Aqui ele segue as regras do Carapanã: lê à vontade e
+  pergunta o resto. O que você já marcou como "sempre" dentro do OpenCode continua valendo.
 
 ## Coordenador
 
@@ -517,7 +520,8 @@ explicitamente; instale os requisitos separadamente antes do gate.
 
 Os E2E abrem o build em `127.0.0.1:4173`, com um computador simulado no lugar do servidor. Para rodar
 junto de outros projetos, use `CARAPANA_E2E_PREVIEW_PORT=34173`. O servidor de verdade tem os próprios
-testes em `crates/carapana-web`, com um Claude Code simulado.
+testes em `crates/carapana-web`, com um Claude Code simulado. O OpenCode simulado fica em
+`crates/carapana-coordinator/tests/opencode.rs`.
 
 O workspace Rust usa `Cargo.toml` e `Cargo.lock` na raiz. Além do protótipo,
 `carapana-protocol` define envelopes versionados, seleções capturadas, eventos,

@@ -1,4 +1,4 @@
-use crate::CoordinatorError;
+use crate::{CoordinatorError, chat::Engine};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -107,7 +107,7 @@ pub struct TaskEvent {
     pub detail: String,
 }
 
-/// A conversation the operator can continue. Claude Code keeps what was said.
+/// A conversation the operator can continue. The program that answers keeps what was said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Chat {
     pub session: String,
@@ -115,6 +115,7 @@ pub struct Chat {
     pub title: String,
     /// The agent's document name, when the conversation is with one.
     pub agent: Option<String>,
+    pub engine: Engine,
     pub updated_at_ms: i64,
 }
 
@@ -176,7 +177,8 @@ impl Store {
                  workspace TEXT NOT NULL,
                  title TEXT NOT NULL,
                  agent TEXT,
-                 updated_at_ms INTEGER NOT NULL
+                 updated_at_ms INTEGER NOT NULL,
+                 engine TEXT NOT NULL DEFAULT 'claude'
              ) STRICT;
              CREATE TABLE IF NOT EXISTS pairing_codes (
                  digest TEXT PRIMARY KEY,
@@ -192,6 +194,22 @@ impl Store {
              CREATE TABLE IF NOT EXISTS trusted_workspaces (path TEXT PRIMARY KEY) STRICT;
              CREATE INDEX IF NOT EXISTS events_by_time ON events (at_ms);",
         )?;
+        let known: bool = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('chats') WHERE name = 'engine')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !known {
+            let added = connection.execute_batch(
+                "ALTER TABLE chats ADD COLUMN engine TEXT NOT NULL DEFAULT 'claude'",
+            );
+            // Another process can add it between the question and the change.
+            if let Err(error) = added
+                && !error.to_string().contains("duplicate column")
+            {
+                return Err(error.into());
+            }
+        }
         Ok(Self { connection })
     }
 
@@ -348,15 +366,16 @@ impl Store {
     /// Remember a conversation, or that it was used again. The first title stays.
     pub fn save_chat(&self, chat: &Chat) -> Result<(), CoordinatorError> {
         self.connection.execute(
-            "INSERT INTO chats (session, workspace, title, agent, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO chats (session, workspace, title, agent, updated_at_ms, engine)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (session) DO UPDATE SET updated_at_ms = excluded.updated_at_ms",
             params![
                 chat.session,
                 path_text(&chat.workspace)?,
                 chat.title,
                 chat.agent,
-                chat.updated_at_ms
+                chat.updated_at_ms,
+                chat.engine.as_str()
             ],
         )?;
         Ok(())
@@ -365,7 +384,7 @@ impl Store {
     /// Conversations of a workspace, the latest first.
     pub fn chats(&self, workspace: &Path) -> Result<Vec<Chat>, CoordinatorError> {
         let mut statement = self.connection.prepare(
-            "SELECT session, workspace, title, agent, updated_at_ms FROM chats
+            "SELECT session, workspace, title, agent, updated_at_ms, engine FROM chats
              WHERE workspace = ?1 ORDER BY updated_at_ms DESC LIMIT 50",
         )?;
         let chats = statement
@@ -377,7 +396,7 @@ impl Store {
     /// Conversations of every folder, the latest first.
     pub fn all_chats(&self) -> Result<Vec<Chat>, CoordinatorError> {
         let mut statement = self.connection.prepare(
-            "SELECT session, workspace, title, agent, updated_at_ms FROM chats
+            "SELECT session, workspace, title, agent, updated_at_ms, engine FROM chats
              ORDER BY updated_at_ms DESC LIMIT 100",
         )?;
         let chats = statement
@@ -523,6 +542,7 @@ fn read_chat(row: &Row<'_>) -> rusqlite::Result<Chat> {
         title: row.get(2)?,
         agent: row.get(3)?,
         updated_at_ms: row.get(4)?,
+        engine: Engine::parse(&row.get::<_, String>(5)?).unwrap_or_default(),
     })
 }
 

@@ -1,5 +1,5 @@
 /** Everything the server names in English and the operator reads in Portuguese. */
-import type { Mode, TalkState } from './talk.ts';
+import type { Engine, Mode, TalkState } from './talk.ts';
 
 export type CardState =
   | 'proposed'
@@ -38,14 +38,30 @@ export const MODES: [Mode, string][] = [
   ['edit', 'Editar'],
 ];
 
+export const ENGINES: Record<Engine, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
+
 const EFFORTS: Record<string, string> = {
   low: 'Baixo',
   medium: 'Médio',
   high: 'Alto',
   xhigh: 'Muito alto',
   max: 'Máximo',
+  persistent: 'Persistente',
+  default: 'Padrão',
 };
 export const effortName = (effort: string) => EFFORTS[effort] ?? effort;
+
+/** OpenCode names a model as `Provider / Model`, and offers hundreds of them. */
+export function modelGroups<M extends { name: string }>(models: M[]): [string, M[]][] {
+  const groups = new Map<string, M[]>();
+  for (const model of models) {
+    const cut = model.name.indexOf(' / ');
+    const provider = cut < 0 ? '' : model.name.slice(0, cut);
+    const shown = cut < 0 ? model : { ...model, name: model.name.slice(cut + 3) };
+    groups.set(provider, [...(groups.get(provider) ?? []), shown]);
+  }
+  return [...groups];
+}
 
 export const STAGES: Record<string, string> = {
   intake: 'Produto',

@@ -8,6 +8,7 @@ mod chat;
 mod conversation;
 mod git;
 mod intake;
+mod opencode;
 mod process;
 mod report;
 mod role;
@@ -18,14 +19,15 @@ pub use agent::{
     Agents, ClaudeExecutor, ExecutorOutcome, ExternalAgents, OpenCodeReviewer, Verdict,
 };
 pub use chat::{
-    ChatEvent, ChatMode, ChatOptions, ClaudeChat, Model, Permission, SlashCommand, session_history,
-    workspace_changes,
+    ChatEvent, ChatMode, ChatOptions, ClaudeChat, Engine, Model, Permission, SlashCommand,
+    session_history, workspace_changes,
 };
 pub use conversation::{
-    Action, Conversation, Entry, EntryKind, Home, Opening, Queued, Quota, Talk, ToolState,
-    propose_cards,
+    Action, Conversation, Entry, EntryKind, Home, LiveChat, Opening, Queued, Quota, Talk,
+    ToolState, propose_cards,
 };
 pub use intake::{Intake, ask};
+pub use opencode::OpenCodeChat;
 pub use report::summary_markdown;
 pub use role::{Role, Stage, load_roles, restore_default_roles};
 pub use runner::{Coordinator, Limits, Step};

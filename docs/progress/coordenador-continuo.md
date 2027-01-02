@@ -23,7 +23,7 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Checagens na base antes da execução, para achar ambiente quebrado sem gastar cota.
 - [x] Chat no terminal com o Claude Code (PD-71), testado com o programa real.
 - [x] Web e celular com dados reais e pareamento (PD-72), testados com o programa real.
-- [ ] Chat com OpenCode.
+- [x] Chat com OpenCode (PD-73), testado com o programa real.
 - [ ] Editar agentes pela web.
 - [ ] Escala de agentes por card.
 - [x] Abrir uma PR real.
@@ -45,8 +45,10 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 
 ## Evidências e validação
 
+- `crates/carapana-coordinator/tests/opencode.rs` cobre o OpenCode com um programa simulado. O teste
+  ignorado usa o real e prova que uma pasta que libera tudo ainda pergunta.
 - `crates/carapana-coordinator/tests/cycle.rs` cobre o ciclo com Git e isolamento reais.
 
 ## Bloqueios e próxima ação
 
-Teste do operador no celular. Depois, OpenCode no chat e escala de agentes por card.
+Teste do operador no celular. Depois, escala de agentes por card.

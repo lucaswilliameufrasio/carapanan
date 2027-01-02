@@ -1,7 +1,7 @@
 import type { Talk } from './talk.ts';
 import { plain } from './words.ts';
 
-/** What the page itself does. Any other command goes to Claude Code. */
+/** What the page itself does. Any other command goes to the agent. */
 export const OWN = [
   ['mudancas', 'Ver arquivos alterados'],
   ['fila', 'Gerenciar mensagens'],

@@ -43,6 +43,7 @@ export async function computer(page: Page): Promise<Computer> {
           title: 'Carrinho',
           workspace: '/casa/loja',
           agent: 'mutuca',
+          engine: 'claude',
           card: null,
           state: 'ready',
           queued: 0,
@@ -67,6 +68,7 @@ export async function computer(page: Page): Promise<Computer> {
       title: 'Carrinho',
       workspace: '/casa/loja',
       agent: 'mutuca',
+      engine: 'claude',
       card: null,
       state: 'ready',
       entries: Array.from({ length: 30 }, (_, index) =>
