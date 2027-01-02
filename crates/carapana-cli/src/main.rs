@@ -19,6 +19,8 @@ const SMOKE_EXPECTED_RESPONSE: &str = "Carapana SIWC smoke test OK.";
 const MAX_SMOKE_RESPONSE_BYTES: usize = 1024;
 
 #[cfg(unix)]
+mod chat;
+#[cfg(unix)]
 mod tui;
 #[cfg(unix)]
 mod work;
@@ -234,6 +236,9 @@ enum Commands {
     #[cfg(unix)]
     #[command(subcommand)]
     Work(work::WorkCommands),
+    /// Talk to Claude Code, with your plan, in this folder.
+    #[cfg(unix)]
+    Chat(chat::ChatArgs),
     /// Open the terminal client for session management, inspection, and gated recovery actions.
     Tui,
     /// Sign in to ChatGPT and use its eligible plan without configuring an API key.
@@ -344,6 +349,7 @@ fn run_client(
     match command {
         Commands::Daemon => unreachable!("daemon command is handled before client dispatch"),
         Commands::Tui => return tui::run(path),
+        Commands::Chat(_) => unreachable!("chat is handled before IPC dispatch"),
         Commands::Work(_) => unreachable!("work commands are handled before IPC dispatch"),
         Commands::ChatGpt(_) => unreachable!("ChatGPT commands are handled before IPC dispatch"),
         Commands::SandboxProbe => unreachable!("sandbox probe is handled before IPC dispatch"),
@@ -2087,6 +2093,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Commands::Skills { command } => run_skill_reference(command, &mut io::stdout().lock()),
         Commands::Daemon => run_daemon(),
         Commands::Tui => tui::run(&socket_path()?),
+        Commands::Chat(args) => chat::run(args),
         Commands::Work(command) => work::run(command),
         Commands::ChatGpt(command) => run_chatgpt(command, &mut io::stdout().lock()),
         command => run_client(command, &socket_path()?, &mut io::stdout().lock()),

@@ -106,7 +106,7 @@ pub struct ClaudeExecutor {
 }
 
 impl ClaudeExecutor {
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         for name in BILLED_CREDENTIALS {
             command.env_remove(name);
@@ -114,7 +114,8 @@ impl ClaudeExecutor {
         command
     }
 
-    pub(crate) fn ready(&self) -> Result<(), CoordinatorError> {
+    /// Refuse to start without a plan sign-in.
+    pub fn ready(&self) -> Result<(), CoordinatorError> {
         let output = self
             .command()
             .args(["auth", "status", "--json"])

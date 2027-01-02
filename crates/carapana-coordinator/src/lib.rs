@@ -4,6 +4,7 @@
 //! or a diff is data: only the operator's approval and the configured checks move a task on.
 
 mod agent;
+mod chat;
 mod git;
 mod intake;
 mod process;
@@ -15,11 +16,15 @@ mod store;
 pub use agent::{
     Agents, ClaudeExecutor, ExecutorOutcome, ExternalAgents, OpenCodeReviewer, Verdict,
 };
+pub use chat::{
+    ChatEvent, ChatMode, ChatOptions, ClaudeChat, Model, Permission, SlashCommand, session_history,
+    workspace_changes,
+};
 pub use intake::{Intake, ask};
 pub use report::summary_markdown;
 pub use role::{Role, Stage, load_roles, restore_default_roles};
 pub use runner::{Coordinator, Limits, Step};
-pub use store::{NewTask, Store, Task, TaskEvent, TaskState};
+pub use store::{Chat, NewTask, Store, Task, TaskEvent, TaskState};
 
 use std::{fmt, io};
 

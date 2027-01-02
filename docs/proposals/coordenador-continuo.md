@@ -39,6 +39,12 @@ O operador deixa de vigiar abas e passa a ter uma caixa de decisões e um resumo
 Dois limites mantêm o ciclo sob controle: agentes simultâneos e entregas esperando o operador.
 Ao atingir o segundo, o coordenador não abre trabalho novo; termina o que já existe.
 
+## Chat
+
+`carapanan chat` conversa com os mesmos agentes que executam os cards. Serve para pensar antes de
+pedir e para entrar no trabalho de um card. Ver
+[PD-71](../product-decisions.md#pd-71--chat-com-o-claude-code-antes-dos-próximos-agentes).
+
 ## Autonomia
 
 | Ação                                                       | Regra proposta                                                |
