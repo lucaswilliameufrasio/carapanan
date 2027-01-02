@@ -275,6 +275,7 @@ fn role_line(role: &Role) -> Value {
         "name": role.name,
         "stage": role.stage.as_str(),
         "model": role.model,
+        "when": role.when,
     })
 }
 
@@ -545,6 +546,7 @@ struct Edited {
     name: String,
     stage: String,
     model: Option<String>,
+    when: Option<String>,
     instructions: String,
     /// The document the person was looking at. None creates the agent.
     seen: Option<String>,
@@ -557,16 +559,15 @@ async fn save_agent(
 ) -> Answer {
     blocking(move || {
         let trimmed = |text: &str| text.trim().to_owned();
+        let optional =
+            |text: &Option<String>| text.as_deref().map(trimmed).filter(|text| !text.is_empty());
         let role = Role {
             id,
             name: trimmed(&edited.name),
             stage: Stage::parse(&edited.stage)
                 .ok_or_else(|| Failure::Refused("Escolha a etapa do agente.".into()))?,
-            model: edited
-                .model
-                .as_deref()
-                .map(trimmed)
-                .filter(|model| !model.is_empty()),
+            model: optional(&edited.model),
+            when: optional(&edited.when),
             instructions: trimmed(&edited.instructions.replace("\r\n", "\n")),
         };
         let creating = edited.seen.is_none();

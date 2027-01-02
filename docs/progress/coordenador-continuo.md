@@ -25,7 +25,7 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Web e celular com dados reais e pareamento (PD-72), testados com o programa real.
 - [x] Chat com OpenCode (PD-73), testado com o programa real.
 - [x] Editar agentes pela web (PD-74).
-- [ ] Escala de agentes por card.
+- [x] Escala de agentes por card (PD-75), testada com a tech lead real.
 - [x] Abrir uma PR real.
 - [x] Primeiras tarefas no repositório do piloto.
 - [ ] Ler tarefas do tracker e escrever o resultado nele.

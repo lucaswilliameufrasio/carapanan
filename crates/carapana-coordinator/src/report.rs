@@ -31,13 +31,19 @@ pub(crate) struct Delivery<'a> {
     pub(crate) plan: Option<(&'a str, &'a str)>,
     pub(crate) builder: &'a str,
     pub(crate) judgements: &'a [Judgement<'a>],
+    /// Agents the lead did not call for this task.
+    pub(crate) not_called: Vec<&'a str>,
     pub(crate) artifacts: Vec<String>,
 }
 
 pub(crate) fn list_artifacts(directory: &Path) -> Result<Vec<String>, CoordinatorError> {
     let mut names = Vec::new();
     for entry in fs::read_dir(directory)? {
-        names.push(entry?.file_name().to_string_lossy().into_owned());
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        // The sandbox leaves its own hidden files here.
+        if !name.starts_with('.') {
+            names.push(name);
+        }
     }
     names.sort();
     Ok(names)
@@ -100,6 +106,9 @@ pub(crate) fn delivery_markdown(delivery: &Delivery<'_>) -> String {
         {
             text.push_str(missing);
         }
+    }
+    if !delivery.not_called.is_empty() {
+        let _ = writeln!(text, "- Não chamados: {}.", delivery.not_called.join(", "));
     }
     text.push_str("- Só o que aparece acima foi executado. Produção não foi verificada.\n");
     text

@@ -153,7 +153,7 @@ impl Agents for Script {
             .lead_verdicts
             .borrow_mut()
             .pop_front()
-            .unwrap_or_else(|| Verdict::Approved("Edit value.txt.".into())))
+            .unwrap_or_else(|| Verdict::Approved("Edit value.txt.\nCALL none".into())))
     }
 
     fn build(
@@ -597,4 +597,67 @@ fn the_lead_hears_about_a_broken_base_before_anyone_builds() {
         .map(|event| event.detail)
         .collect();
     assert_eq!(results, ["fails", "passes", "already known to pass"]);
+}
+
+#[test]
+fn the_lead_calls_only_who_the_task_needs() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", CHECK);
+    fixture.approve(id);
+    // The plan is made once; the run that the quota stops continues with the same team.
+    let agents = Script::new(&[], &[approved()]);
+    agents
+        .lead_verdicts
+        .borrow_mut()
+        .push_back(Verdict::Approved("Mexe em login.\nCALL mosquiteiro".into()));
+    let mut coordinator = fixture.open(agents.clone());
+    assert!(matches!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        Step::Paused { .. }
+    ));
+    agents.runs.borrow_mut().push_back(NEW.to_vec());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::Verified)
+    );
+    assert!(agents.leads.borrow()[0].contains("`mucuim` (Mucuim):"));
+    assert_eq!(agents.reviews.borrow().len(), 1);
+    assert_eq!(*agents.tests.borrow(), ["Antenor", "Mosquiteiro"]);
+    let report = fixture
+        .data()
+        .join(format!("coordinator-evidence/task-{id}/report.md"));
+    let report = fs::read_to_string(report).unwrap();
+    assert!(report.contains("- Mosquiteiro (teste): aprovado"));
+    assert!(report.contains("- Não chamados: Mucuim, Vaga-lume."));
+    assert!(!report.contains("CALL"));
+}
+
+#[test]
+fn who_was_called_can_refuse_the_change() {
+    let fixture = Fixture::new();
+    let id = fixture.propose("A", CHECK);
+    fixture.approve(id);
+    let agents = Script::new(&[NEW, NEW], &[approved(), approved()]);
+    agents
+        .lead_verdicts
+        .borrow_mut()
+        .push_back(Verdict::Approved("Lista.\nCALL mucuim".into()));
+    agents.test_verdicts.borrow_mut().extend([
+        approved(),
+        Verdict::Rejected("consulta dentro do laço".into()),
+    ]);
+    let mut coordinator = fixture.open(agents.clone());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::Verified)
+    );
+    assert!(
+        agents.prompts.borrow()[1]
+            .0
+            .contains("consulta dentro do laço")
+    );
+    assert_eq!(
+        *agents.tests.borrow(),
+        ["Antenor", "Mucuim", "Antenor", "Mucuim"]
+    );
 }

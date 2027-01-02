@@ -1771,3 +1771,17 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
 - Quem salva envia o documento que estava vendo. Se ele mudou em outro lugar, nada é sobrescrito.
 - Tirar um agente não apaga o texto. O documento fica ao lado dos outros, como `ID.removed`.
 - Vale para os próximos cards e conversas. Nenhum campo muda permissões.
+
+## PD-75 — A tech lead escala os extras de cada card
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador. Completa a PD-70.
+
+- Revisão e teste continuam em todo card. A tech lead não dispensa Maruim nem Antenor.
+- Mosquiteiro (segurança), Vaga-lume (design) e Mucuim (desempenho) entram só quando ela chama. Quem
+  entra precisa aprovar, como os outros.
+- O campo `when` do documento diz quando o agente é preciso. Sem ele, o agente entra em todo card.
+- Se ela não fizer uma escolha clara, entram todos. Conferir demais custa menos que faltar.
+- O relatório diz quem não foi chamado.
+- A escolha é feita antes do código. Ela pode errar, e não há uma segunda escolha depois do diff.

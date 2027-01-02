@@ -82,6 +82,19 @@
       ['test', done.has('test')],
     ] as const;
   });
+  /** Who the lead called besides the usual team, and whether each one approved this attempt. */
+  const extras = $derived.by(() => {
+    const events = card?.events ?? [];
+    const names = events.findLast((event) => event.kind === 'team')?.detail ?? '';
+    const last = events.slice(events.findLastIndex((event) => event.kind === 'lead') + 1);
+    return names
+      .split(', ')
+      .filter(Boolean)
+      .map((name) => ({
+        name,
+        done: last.some((event) => event.detail === `${name}: approved`),
+      }));
+  });
 
   const address = (path: string) =>
     `/api/cards/${id}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
@@ -184,6 +197,14 @@
           {#each steps as [stage, done] (stage)}
             <div class="line">
               <span class="grow">{app.ofStage(stage)?.name ?? 'Agente'} · {STAGES[stage]}</span>
+              <span role="img" aria-label={done ? 'Feita' : 'Pendente'}>
+                <Icon name={done ? 'Check' : 'Circle'} />
+              </span>
+            </div>
+          {/each}
+          {#each extras as { name, done } (name)}
+            <div class="line">
+              <span class="grow">{name} · chamado para este card</span>
               <span role="img" aria-label={done ? 'Feita' : 'Pendente'}>
                 <Icon name={done ? 'Check' : 'Circle'} />
               </span>

@@ -15,7 +15,14 @@ export type Card = {
   can_talk: boolean;
   updated_at_ms: number;
 };
-export type Agent = { id: string; name: string; stage: string; model: string | null };
+export type Agent = {
+  id: string;
+  name: string;
+  stage: string;
+  model: string | null;
+  /** The kind of card that needs it. None works on every card. */
+  when: string | null;
+};
 /** An agent with what its document says. */
 export type AgentDocument = Agent & { instructions: string; document: string };
 export type CardEvent = { card: number; at_ms: number; kind: string; detail: string };
@@ -191,6 +198,12 @@ class App {
 
   ofStage(stage: string): Agent | undefined {
     return this.data.agents.find((agent) => agent.stage === stage);
+  }
+
+  /** Who did something: a review or a test says the name. */
+  author(event: CardEvent, stage: string): Agent | undefined {
+    const named = this.data.agents.find((agent) => event.detail.startsWith(`${agent.name}: `));
+    return named ?? this.ofStage(stage);
   }
 
   /** Who has the card now. */

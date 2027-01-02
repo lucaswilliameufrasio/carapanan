@@ -176,6 +176,7 @@ mod tests {
             id: "po".into(),
             name: "PO".into(),
             stage: Stage::Intake,
+            when: None,
             model: None,
             instructions: "x".into(),
         };
