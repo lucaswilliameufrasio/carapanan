@@ -195,12 +195,12 @@ o contrário.
 | Decidir   | Pernilongo  | Suporte: junta relatos, acha a causa, rascunha a resposta | funciona, com relatos colados |
 | Decidir   | Pium        | Pesquisa: testa a ideia antes de construir                | quarta leva                   |
 | Construir | Muriçoca    | Tech lead: planeja, acompanha e destrava                  | funciona                      |
-| Construir | Vaga-lume   | Design: jornada, textos e consistência das telas          | segunda leva                  |
+| Construir | Vaga-lume   | Design: jornada, textos e consistência das telas          | funciona, quando chamado      |
 | Construir | Mutuca      | Executa                                                   | funciona                      |
 | Conferir  | Maruim      | Revisa o código                                           | funciona                      |
 | Conferir  | Antenor     | QA: usa o produto e guarda provas                         | funciona                      |
-| Conferir  | Mosquiteiro | Segurança: permissões, dados e dependências               | segunda leva                  |
-| Conferir  | Mucuim      | Desempenho: acha o que ficou lento                        | segunda leva                  |
+| Conferir  | Mosquiteiro | Segurança: permissões, dados e dependências               | funciona, quando chamado      |
+| Conferir  | Mucuim      | Desempenho: acha o que ficou lento                        | funciona, quando chamado      |
 | Entregar  | Zumbido     | Comunicação: changelog, novidades e resumo para o time    | terceira leva                 |
 | Entregar  | Jacinta     | Release: junta as mudanças aprovadas e testa o lote       | depende do merge automático   |
 | Entregar  | Raquete     | Plantão: investiga erro em produção e abre o card         | depende do monitoramento      |

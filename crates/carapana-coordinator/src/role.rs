@@ -9,13 +9,16 @@ use std::{
 /// One change at a time, so two screens cannot both replace the same document.
 static EDITING: Mutex<()> = Mutex::new(());
 
-const DEFAULTS: [(&str, &str); 6] = [
+const DEFAULTS: [(&str, &str); 9] = [
     ("dona-zuzu.md", include_str!("../agents/dona-zuzu.md")),
     ("pernilongo.md", include_str!("../agents/pernilongo.md")),
     ("muricoca.md", include_str!("../agents/muricoca.md")),
     ("mutuca.md", include_str!("../agents/mutuca.md")),
     ("maruim.md", include_str!("../agents/maruim.md")),
     ("antenor.md", include_str!("../agents/antenor.md")),
+    ("mosquiteiro.md", include_str!("../agents/mosquiteiro.md")),
+    ("vaga-lume.md", include_str!("../agents/vaga-lume.md")),
+    ("mucuim.md", include_str!("../agents/mucuim.md")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,6 +67,8 @@ pub struct Role {
     pub name: String,
     pub stage: Stage,
     pub model: Option<String>,
+    /// The kind of task that needs this agent, for the lead to decide. None works on every task.
+    pub when: Option<String>,
     pub instructions: String,
 }
 
@@ -97,7 +102,11 @@ pub fn load_roles(directory: &Path) -> Result<Vec<Role>, CoordinatorError> {
             CoordinatorError::refused(format!("{}: {reason}", path.display()))
         })?);
     }
-    roles.sort_by(|left, right| (left.stage, &left.id).cmp(&(right.stage, &right.id)));
+    // Who works on every task comes before who is only called.
+    roles.sort_by(|left, right| {
+        let key = |role: &Role| (role.stage, role.when.is_some(), role.id.clone());
+        key(left).cmp(&key(right))
+    });
     check_team(directory, &roles)?;
     Ok(roles)
 }
@@ -143,7 +152,7 @@ pub fn save_role(
     // What is read back must be what was asked: a line break in the name could add another field.
     if parse(&role.id, &text).map_err(CoordinatorError::refused)? != *role {
         return Err(CoordinatorError::refused(
-            "the name and the model must fit in one line, without spaces around them",
+            "the name, the model and when to call must each fit in one line",
         ));
     }
     let _editing = EDITING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -200,14 +209,17 @@ fn valid_id(id: &str) -> bool {
 
 impl Role {
     fn document(&self) -> String {
-        let model = self
-            .model
-            .as_ref()
-            .map_or_else(String::new, |model| format!("model: {model}\n"));
+        let line = |key: &str, value: &Option<String>| {
+            value
+                .as_ref()
+                .map_or_else(String::new, |value| format!("{key}: {value}\n"))
+        };
         format!(
-            "---\nname: {}\nstage: {}\n{model}---\n\n{}\n",
+            "---\nname: {}\nstage: {}\n{}{}---\n\n{}\n",
             self.name,
             self.stage.as_str(),
+            line("model", &self.model),
+            line("when", &self.when),
             self.instructions
         )
     }
@@ -239,7 +251,7 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
         .ok_or("start with a header between two `---` lines")?;
-    let (mut name, mut stage, mut model) = (None, None, None);
+    let (mut name, mut stage, mut model, mut when) = (None, None, None, None);
     for line in header.lines().filter(|line| !line.trim().is_empty()) {
         let (key, value) = line
             .split_once(':')
@@ -251,6 +263,7 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
         match key.trim() {
             "name" => name = Some(value),
             "model" => model = Some(value),
+            "when" => when = Some(value),
             "stage" => {
                 stage = Some(
                     Stage::parse(&value)
@@ -271,6 +284,9 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
             return Err("a review agent must come from another model family than Claude".into());
         }
     }
+    if when.is_some() && !matches!(stage, Stage::Review | Stage::Test) {
+        return Err("only a review or test agent can have `when`".into());
+    }
     let instructions = instructions.trim().to_owned();
     if instructions.is_empty() {
         return Err("describe the agent's role after the header".into());
@@ -280,6 +296,7 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
         name: name.ok_or("`name` is missing")?,
         stage,
         model,
+        when,
         instructions,
     })
 }
@@ -309,6 +326,7 @@ mod tests {
                 "a",
                 "---\nname: A\nstage: review\nmodel: x/claude-y\n---\nrole",
             ),
+            ("a", "---\nname: A\nstage: build\nwhen: x\n---\nrole"),
             ("../a", "---\nname: A\nstage: test\n---\nrole"),
         ] {
             assert!(parse(id, text).is_err(), "{text}");
@@ -333,9 +351,10 @@ mod tests {
     fn tester(id: &str) -> Role {
         Role {
             id: id.into(),
-            name: "Mosquiteiro".into(),
+            name: "Barbeiro".into(),
             stage: Stage::Test,
             model: None,
+            when: Some("mexe em login: sempre".into()),
             instructions: "Confira a segurança.\n\n---\n\nFim.".into(),
         }
     }
@@ -344,24 +363,24 @@ mod tests {
     fn an_old_screen_cannot_undo_a_newer_document() {
         let folder = folder("roles-stale");
         let directory = &folder.0;
-        let mut role = tester("mosquiteiro");
+        let mut role = tester("barbeiro");
         assert!(save_role(directory, &role, None).unwrap());
         assert!(load_roles(directory).unwrap().contains(&role));
         // Creating over an existing agent is also refused.
         assert!(!save_role(directory, &role, None).unwrap());
-        let seen = role_document(directory, "mosquiteiro").unwrap().unwrap();
+        let seen = role_document(directory, "barbeiro").unwrap().unwrap();
         role.model = Some("sonnet".into());
         assert!(save_role(directory, &role, Some(&seen)).unwrap());
-        assert!(!save_role(directory, &tester("mosquiteiro"), Some(&seen)).unwrap());
-        assert!(!remove_role(directory, "mosquiteiro", &seen).unwrap());
-        let now = role_document(directory, "mosquiteiro").unwrap().unwrap();
-        assert!(remove_role(directory, "mosquiteiro", &now).unwrap());
-        let kept = fs::read_to_string(directory.join("mosquiteiro.removed")).unwrap();
+        assert!(!save_role(directory, &tester("barbeiro"), Some(&seen)).unwrap());
+        assert!(!remove_role(directory, "barbeiro", &seen).unwrap());
+        let now = role_document(directory, "barbeiro").unwrap().unwrap();
+        assert!(remove_role(directory, "barbeiro", &now).unwrap());
+        let kept = fs::read_to_string(directory.join("barbeiro.removed")).unwrap();
         assert_eq!(kept, now);
         // The same name again does not take the place of the first text.
-        assert!(save_role(directory, &tester("mosquiteiro"), None).unwrap());
-        assert!(remove_role(directory, "mosquiteiro", &seen).unwrap());
-        let first = fs::read_to_string(directory.join("mosquiteiro.removed.1")).unwrap();
+        assert!(save_role(directory, &tester("barbeiro"), None).unwrap());
+        assert!(remove_role(directory, "barbeiro", &seen).unwrap());
+        let first = fs::read_to_string(directory.join("barbeiro.removed.1")).unwrap();
         assert_eq!(first, now);
         assert_eq!(load_roles(directory).unwrap().len(), DEFAULTS.len());
     }

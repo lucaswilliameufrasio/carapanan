@@ -18,7 +18,7 @@
 
 <div class="panel">
   {#each shown as { event, what, card }, index (index)}
-    {@const agent = what.stage ? app.ofStage(what.stage) : undefined}
+    {@const agent = what.stage ? app.author(event, what.stage) : undefined}
     <a class="log event button" href={resolve('/cards/[id]', { id: String(card.id) })}>
       {#if agent}<Figure agent={agent.id} />{:else}<span class="initial">EU</span>{/if}
       <span class="grow">

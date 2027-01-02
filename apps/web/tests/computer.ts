@@ -54,8 +54,8 @@ export async function computer(page: Page): Promise<Computer> {
       requests: [],
       cards,
       agents: [
-        { id: 'dona-zuzu', name: 'Dona Zuzu', stage: 'intake', model: null },
-        { id: 'mutuca', name: 'Mutuca', stage: 'build', model: null },
+        { id: 'dona-zuzu', name: 'Dona Zuzu', stage: 'intake', model: null, when: null },
+        { id: 'mutuca', name: 'Mutuca', stage: 'build', model: null, when: null },
       ],
       projects: ['/casa/loja'],
       events: [{ card: 1, at_ms: Date.now() - HOUR, kind: 'delivered', detail: '' }],

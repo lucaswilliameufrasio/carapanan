@@ -21,6 +21,7 @@
     name: agent?.name ?? '',
     stage: agent?.stage ?? 'test',
     model: agent?.model ?? '',
+    when: agent?.when ?? '',
     instructions: agent?.instructions ?? '',
   };
   let form = $state({ ...first });
@@ -29,6 +30,8 @@
   const id = $derived(agent?.id ?? agentId(form.name));
   const stages = $derived(agentStages(app.data.agents, agent?.id));
   const reviews = $derived(form.stage === 'review');
+  /** Who plans and who writes are in every card. */
+  const judges = $derived(reviews || form.stage === 'test');
   const claude = $derived(reviews && /claude|anthropic/i.test(form.model));
 
   $effect(() => {
@@ -45,7 +48,12 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    void send(`agents/${id}`, { ...form, seen: agent?.document ?? null });
+    void send(`agents/${id}`, {
+      ...form,
+      // The document keeps it in one line.
+      when: judges ? form.when.replace(/\s+/g, ' ') : null,
+      seen: agent?.document ?? null,
+    });
   }
 </script>
 
@@ -75,6 +83,16 @@
   {#if reviews}
     <p class={{ error: claude }}>
       Quem revisa roda no OpenCode e precisa ser de outra família que não a Claude.
+    </p>
+  {/if}
+  {#if judges}
+    <label>
+      Quando chamar<textarea bind:value={form.when} placeholder="Em todo card"></textarea>
+    </label>
+    <p>
+      {form.when.trim()
+        ? `${app.ofStage('lead')?.name ?? 'A líder técnica'} lê isto e decide em cada card.`
+        : 'Vazio, participa de todo card.'}
     </p>
   {/if}
   <label>

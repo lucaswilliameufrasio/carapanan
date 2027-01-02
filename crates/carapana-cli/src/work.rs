@@ -234,8 +234,12 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
                     .model
                     .map(|model| format!(", {model}"))
                     .unwrap_or_default();
+                let when = role
+                    .when
+                    .map(|when| format!("\n    When needed: {when}"))
+                    .unwrap_or_default();
                 println!(
-                    "{} [{}{model}] {}.md",
+                    "{} [{}{model}] {}.md{when}",
                     role.name,
                     role.stage.as_str(),
                     role.id

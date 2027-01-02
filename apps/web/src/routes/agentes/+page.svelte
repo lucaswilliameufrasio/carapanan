@@ -123,7 +123,9 @@
           <h3 aria-level="2">{agent.name}</h3>
           <Badge label={now.label} />
         </div>
-        <div class="role">{STAGES[agent.stage] ?? agent.stage}</div>
+        <div class="role">
+          {STAGES[agent.stage] ?? agent.stage}{agent.when ? ' · quando precisa' : ''}
+        </div>
         <p class="task">{now.title}</p>
         <div class="branch">
           {#if now.place}<Icon name="Folder" />{now.place}{:else}&nbsp;{/if}
@@ -150,6 +152,7 @@
   <Modal title={agent.name} close={() => (chosen = null)}>
     <Figure agent={agent.id} shape="land" />
     <p>{STAGES[agent.stage] ?? agent.stage} · {agent.model ?? 'Claude Code'}</p>
+    {#if agent.when}<p>Chamado para: {agent.when}.</p>{/if}
     <Option
       icon="Chat"
       label="Iniciar sessão"

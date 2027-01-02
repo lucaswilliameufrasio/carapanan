@@ -102,14 +102,20 @@ Aguardando você · Perguntar · claude-haiku-5-5 · plano 15% em 5h, 17% na sem
 Entrega uma tarefa aprovada a um time de agentes, roda as checagens isoladas e guarda um relatório
 com as provas. O merge é seu.
 
-| Agente     | Papel                                                                     | Onde roda                                |
-| ---------- | ------------------------------------------------------------------------- | ---------------------------------------- |
-| Dona Zuzu  | Product owner. Transforma ideia em cards.                                 | Claude Code, só leitura                  |
-| Pernilongo | Suporte. Junta relatos, acha a causa e rascunha a resposta.               | Claude Code, só leitura                  |
-| Muriçoca   | Tech lead. Zumbe no ouvido até o card andar: planeja, confere e destrava. | Claude Code, só leitura                  |
-| Mutuca     | Executa. Não larga até resolver.                                          | Claude Code, em worktree própria         |
-| Maruim     | Revisa. Pequeno, passa por qualquer brecha.                               | Modelo de outra família, sem ferramentas |
-| Antenor    | Testa. Antena ligada, usa o programa e guarda provas.                     | Claude Code, em outra sessão             |
+| Agente      | Papel                                                                     | Onde roda                                |
+| ----------- | ------------------------------------------------------------------------- | ---------------------------------------- |
+| Dona Zuzu   | Product owner. Transforma ideia em cards.                                 | Claude Code, só leitura                  |
+| Pernilongo  | Suporte. Junta relatos, acha a causa e rascunha a resposta.               | Claude Code, só leitura                  |
+| Muriçoca    | Tech lead. Zumbe no ouvido até o card andar: planeja, confere e destrava. | Claude Code, só leitura                  |
+| Mutuca      | Executa. Não larga até resolver.                                          | Claude Code, em worktree própria         |
+| Maruim      | Revisa. Pequeno, passa por qualquer brecha.                               | Modelo de outra família, sem ferramentas |
+| Antenor     | Testa. Antena ligada, usa o programa e guarda provas.                     | Claude Code, em outra sessão             |
+| Mosquiteiro | Segurança. Entra quando o card mexe em acesso, dados ou dependências.     | Claude Code, em outra sessão             |
+| Vaga-lume   | Design. Entra quando uma tela ou um texto muda.                           | Claude Code, em outra sessão             |
+| Mucuim      | Desempenho. Entra quando algo pode ficar lento.                           | Claude Code, em outra sessão             |
+
+Maruim e Antenor conferem todo card. Os três últimos só entram quando a Muriçoca chama, e o relatório
+diz quem ficou de fora.
 
 Cada agente é um documento Markdown em uma pasta que `carapanan work agents` mostra. Edite o papel,
 apague o arquivo para tirar o agente ou crie outro:
@@ -118,9 +124,10 @@ apague o arquivo para tirar o agente ou crie outro:
 ---
 name: Pium
 stage: test
+when: o card muda um texto que vai para clientes
 ---
 
-Meça se a tela ficou mais lenta do que antes.
+Confira se o texto responde o que o cliente perguntou.
 ```
 
 Dona Zuzu e Pernilongo só trabalham quando você chama. Eles propõem cards, e nada começa sem o seu ok:
@@ -133,7 +140,8 @@ carapanan work ask pernilongo --like 1 --file relatos.md
 `--like` copia o repositório e as checagens de uma tarefa que já existe.
 
 `stage` é `intake`, `lead`, `build`, `review` ou `test`. É preciso ter exatamente um `build` e no máximo um
-`lead`; os outros são opcionais, e todos precisam aprovar. `carapanan work agents --restore` traz de
+`lead`; os outros são opcionais, e todos os chamados precisam aprovar. `when` serve
+para `review` e `test`: diz à tech lead quando chamar. Sem ele, o agente entra em todo card. `carapanan work agents --restore` traz de
 volta os padrões que faltam. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
 diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
 revisão ou teste.

@@ -206,6 +206,7 @@ test('an agent is edited, and closing by accident keeps what was typed', async (
         name: 'Dona Zuzu',
         stage: 'intake',
         model: '',
+        when: null,
         instructions: 'Faça melhor.',
         seen: 'visto',
       },
@@ -224,9 +225,13 @@ test('a new reviewer needs a model from another family', async ({ page }) => {
   const create = page.getByRole('button', { name: 'Criar agente' });
   await expect(create).toBeDisabled();
   await page.getByLabel('Modelo').fill('x/y');
+  await page.getByLabel('Quando chamar').fill('mudou\na cor');
   await create.click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  expect(fake.sent[0]).toMatchObject({ path: 'agents/vaga-lume', body: { seen: null } });
+  expect(fake.sent[0]).toMatchObject({
+    path: 'agents/vaga-lume',
+    body: { when: 'mudou a cor', seen: null },
+  });
 });
 
 test('a question about one card does not follow to another', async ({ page }) => {

@@ -433,9 +433,8 @@ async fn an_agent_is_edited_by_who_saw_its_latest_document() {
         .await;
     assert_eq!(alone, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let path = "/api/agents/vaga-lume";
-    let new =
-        json!({ "name": "Vaga-lume", "stage": "test", "model": "", "instructions": "Ilumine." });
+    let path = "/api/agents/barbeiro";
+    let new = json!({ "name": "Barbeiro", "stage": "test", "model": "", "when": "sempre que for noite", "instructions": "Ilumine." });
     let (created, _) = site.post(&cookie, path, new.clone()).await;
     let (twice, _) = site.post(&cookie, path, new).await;
     assert_eq!(
@@ -443,6 +442,7 @@ async fn an_agent_is_edited_by_who_saw_its_latest_document() {
         (StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY)
     );
     let agent = read(site.get(&cookie, path).await).await;
+    assert_eq!(agent["when"], "sempre que for noite");
     let seen = json!({ "seen": agent["document"] });
     let (removed, _) = site.post(&cookie, &format!("{path}/remove"), seen).await;
     assert_eq!(removed, StatusCode::OK);
