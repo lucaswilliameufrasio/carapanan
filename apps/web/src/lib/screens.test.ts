@@ -72,7 +72,7 @@ describe('agents', () => {
     ];
     expect(agentStages(team, 'a')).toEqual(['build']);
     expect(agentStages(team, 'b')).toContain('lead');
-    expect(agentStages(team)).toEqual(['intake', 'review', 'test']);
+    expect(agentStages(team)).toEqual(['intake', 'review', 'test', 'announce']);
   });
 });
 

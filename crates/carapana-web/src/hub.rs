@@ -1,7 +1,9 @@
 //! The open conversations. Each one has a thread that keeps it moving, even with no browser open.
 
 use crate::shown;
-use carapana_coordinator::{ChatMode, Conversation, CoordinatorError, Home, Opening, Store, Talk};
+use carapana_coordinator::{
+    Audience, ChatMode, Conversation, CoordinatorError, Home, Opening, Store, Talk,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -25,6 +27,14 @@ pub(crate) struct Hub {
     store: Mutex<Store>,
     rooms: Mutex<Rooms>,
     requests: Mutex<Vec<Asked>>,
+    writing: Mutex<Writing>,
+}
+
+/// The agent that tells the news: at work, or why the last text did not come out.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct Writing {
+    busy: bool,
+    error: Option<String>,
 }
 
 /// A request an intake agent is turning into cards, or what came out of it.
@@ -85,6 +95,7 @@ impl Hub {
                 open: BTreeMap::new(),
             }),
             requests: Mutex::default(),
+            writing: Mutex::default(),
         }))
     }
 
@@ -123,6 +134,38 @@ impl Hub {
                     Err(error) => error.to_string(),
                 }));
             }
+        });
+        true
+    }
+
+    pub(crate) fn writing(&self) -> Writing {
+        lock(&self.writing).clone()
+    }
+
+    /// Start the agent that tells the news. One at a time: it uses the operator's plan.
+    pub(crate) fn write_news(
+        self: &Arc<Self>,
+        audience: Audience,
+        project: Option<PathBuf>,
+        days: u32,
+    ) -> bool {
+        let mut writing = lock(&self.writing);
+        if writing.busy {
+            return false;
+        }
+        *writing = Writing {
+            busy: true,
+            error: None,
+        };
+        drop(writing);
+        let hub = Arc::clone(self);
+        thread::spawn(move || {
+            let result =
+                carapana_coordinator::write_news(&hub.home, audience, project.as_deref(), days);
+            *lock(&hub.writing) = Writing {
+                busy: false,
+                error: result.err().map(|error| shown::clean(&error.to_string())),
+            };
         });
         true
     }

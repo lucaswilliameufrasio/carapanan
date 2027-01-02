@@ -201,7 +201,7 @@ o contrário.
 | Conferir  | Antenor     | QA: usa o produto e guarda provas                         | funciona                      |
 | Conferir  | Mosquiteiro | Segurança: permissões, dados e dependências               | funciona, quando chamado      |
 | Conferir  | Mucuim      | Desempenho: acha o que ficou lento                        | funciona, quando chamado      |
-| Entregar  | Zumbido     | Comunicação: changelog, novidades e resumo para o time    | terceira leva                 |
+| Entregar  | Zumbido     | Comunicação: changelog, novidades e resumo para o time    | funciona, quando você pede    |
 | Entregar  | Jacinta     | Release: junta as mudanças aprovadas e testa o lote       | depende do merge automático   |
 | Entregar  | Raquete     | Plantão: investiga erro em produção e abre o card         | depende do monitoramento      |
 

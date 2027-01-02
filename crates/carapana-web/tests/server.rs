@@ -25,6 +25,11 @@ import json, sys
 if sys.argv[1:3] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
     sys.exit()
+if "--output-format" in sys.argv and "json" in sys.argv:
+    assert sys.argv[sys.argv.index("--tools") + 1] == ""
+    told = "novidade: " + str("Prazo do link" in sys.stdin.read())
+    print(json.dumps({"subtype": "success", "is_error": False, "session_id": "n", "result": told}))
+    sys.exit()
 def say(message):
     print(json.dumps(message), flush=True)
 def text(value):
@@ -151,11 +156,19 @@ impl Site {
 }
 
 fn new_card(site: &Site) -> i64 {
+    card(
+        site,
+        "1",
+        "Trocar o prazo\nAuthorization: Bearer abcdefghijklmnop1234567890",
+    )
+}
+
+fn card(site: &Site, key: &str, request: &str) -> i64 {
     let task = NewTask {
         source: "github".into(),
-        external_key: "1".into(),
+        external_key: key.into(),
         title: "Prazo do link".into(),
-        request: "Trocar o prazo\nAuthorization: Bearer abcdefghijklmnop1234567890".into(),
+        request: request.into(),
         repository: site.folder.join("projeto"),
         base: "main".into(),
         checks: vec!["make check".into()],
@@ -398,6 +411,49 @@ async fn a_card_is_decided_once_and_hides_what_it_should() {
         site.get(&cookie, "/api/cards/999").await.status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn customers_are_told_only_what_the_operator_said_is_live() {
+    let site = site("news");
+    let cookie = site.paired().await;
+    let secret = new_card(&site);
+    let id = card(&site, "2", "Trocar o prazo");
+    let live = format!("/api/cards/{id}/live");
+    let wanted = json!({ "audience": "customers", "days": 7, "project": null });
+    let (early, _) = site.post(&cookie, &live, json!({ "live": true })).await;
+    assert_eq!(early, StatusCode::CONFLICT);
+    for id in [secret, id] {
+        let from = [TaskState::Proposed];
+        site.home
+            .store()
+            .unwrap()
+            .transition(id, &from, TaskState::Delivered, "", now_ms())
+            .unwrap();
+    }
+    let (refused, _) = site.post(&cookie, "/api/news", wanted.clone()).await;
+    assert!(refused.is_client_error());
+
+    let (marked, card) = site.post(&cookie, &live, json!({ "live": true })).await;
+    assert_eq!(marked, StatusCode::OK);
+    assert!(card["live_at_ms"].is_i64());
+    let other = format!("/api/cards/{secret}/live");
+    site.post(&cookie, &other, json!({ "live": true })).await;
+    let (started, _) = site.post(&cookie, "/api/news", wanted).await;
+    assert_eq!(started, StatusCode::OK);
+    let overview = loop {
+        let overview = read(site.get(&cookie, "/api/overview").await).await;
+        if overview["writing"]["busy"] == false {
+            break overview;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(overview["writing"]["error"], Value::Null);
+    assert_eq!(overview["news"][0]["cards"], json!([id]));
+    assert_eq!(overview["news"][0]["withheld"], json!([secret]));
+    let path = format!("/api/news/{}", overview["news"][0]["id"]);
+    let news = read(site.get(&cookie, &path).await).await;
+    assert_eq!(news["text"], "novidade: True");
 }
 
 #[tokio::test]

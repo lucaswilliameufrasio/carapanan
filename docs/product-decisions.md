@@ -1785,3 +1785,18 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
 - Se ela não fizer uma escolha clara, entram todos. Conferir demais custa menos que faltar.
 - O relatório diz quem não foi chamado.
 - A escolha é feita antes do código. Ela pode errar, e não há uma segunda escolha depois do diff.
+
+## PD-76 — O Zumbido conta o que foi entregue, e só o operador diz o que está no ar
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador.
+
+- Um agente com `stage: announce` escreve, quando o operador pede, um de três textos: changelog
+  técnico, resumo para o time ou novidades para clientes. O período vai de um dia a dez anos.
+- Nada é enviado. O texto fica no computador para o operador ler e copiar.
+- O Carapanã sabe o que foi integrado, não o que foi ao ar. O operador marca o card com "Está no ar"
+  e pode desfazer. Novidades para clientes só usam cards marcados, pela data da marcação.
+- O agente roda sem ferramentas. Ele recebe o pedido, o que mudou e, no changelog técnico, as
+  evidências e o link da PR. Um card com credencial fica de fora, e a página avisa.
+- Uma integração com a plataforma de deploy poderá marcar os cards sozinha no futuro.

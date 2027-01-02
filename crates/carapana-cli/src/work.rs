@@ -1,9 +1,10 @@
 use carapana_coordinator::{
-    ClaudeExecutor, Coordinator, ExternalAgents, Limits, NewTask, OpenCodeReviewer, Step, Store,
-    Task, TaskState, ask, load_roles, restore_default_roles, summary_markdown,
+    Audience, ClaudeExecutor, Coordinator, ExternalAgents, Home, Limits, NewTask, OpenCodeReviewer,
+    Step, Store, Task, TaskState, ask, load_roles, restore_default_roles, summary_markdown,
+    write_news,
 };
 use carapana_storage::user_data_directory;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use std::{
     error::Error,
     fs,
@@ -46,6 +47,24 @@ pub(crate) enum WorkCommands {
     },
     /// Record that you merged a verified task.
     Delivered { id: i64 },
+    /// Record that a delivered task is in production, so the news can tell customers.
+    Live {
+        id: i64,
+        /// It is not in production any more.
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Ask an agent to tell what was delivered. Nothing is sent to anyone.
+    News {
+        /// Who will read it: technical, team or customers.
+        #[arg(long, value_enum, default_value = "team")]
+        to: Reader,
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=3660))]
+        days: u32,
+        /// Only this repository.
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
     /// Drop a task. Its worktree and evidence stay on disk.
     Cancel { id: i64 },
     /// Summarize recent work as Markdown.
@@ -53,6 +72,13 @@ pub(crate) enum WorkCommands {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3660))]
         days: u32,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Reader {
+    Technical,
+    Team,
+    Customers,
 }
 
 #[derive(Args)]
@@ -287,6 +313,31 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
                 now_ms()?,
             )?;
             println!("Task {id} delivered.");
+        }
+        WorkCommands::Live { id, undo } => {
+            if !open()?.set_live(id, !undo, now_ms()?)? {
+                return Err(
+                    "nothing changed: the task is not delivered, or it was already so".into(),
+                );
+            }
+            println!("Task {id} is {}.", if undo { "not live" } else { "live" });
+        }
+        WorkCommands::News { to, days, repo } => {
+            let audience = match to {
+                Reader::Technical => Audience::Technical,
+                Reader::Team => Audience::Team,
+                Reader::Customers => Audience::Customers,
+            };
+            let repo = repo.map(|repo| repo.canonicalize()).transpose()?;
+            let home = Home::new(data)?;
+            let news = write_news(&home, audience, repo.as_deref(), days)?;
+            if !news.withheld.is_empty() {
+                eprintln!(
+                    "Left out, they seem to hold a credential: {:?}",
+                    news.withheld
+                );
+            }
+            println!("{}", news.text);
         }
         WorkCommands::Cancel { id } => {
             open()?.transition(

@@ -8,6 +8,7 @@ mod chat;
 mod conversation;
 mod git;
 mod intake;
+mod news;
 mod opencode;
 mod process;
 mod report;
@@ -27,6 +28,7 @@ pub use conversation::{
     ToolState, propose_cards,
 };
 pub use intake::{Intake, ask};
+pub use news::{Audience, News, news_cards, saved_news, write_news};
 pub use opencode::OpenCodeChat;
 pub use report::summary_markdown;
 pub use role::{

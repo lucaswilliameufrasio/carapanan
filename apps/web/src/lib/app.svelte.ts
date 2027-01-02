@@ -13,7 +13,20 @@ export type Card = {
   attempts: number;
   pull_request: string | null;
   can_talk: boolean;
+  /** When the operator said it reached production. */
+  live_at_ms: number | null;
   updated_at_ms: number;
+};
+/** A text about what was delivered. */
+export type News = {
+  /** When it was written. */
+  id: number;
+  audience: 'technical' | 'team' | 'customers';
+  project: string | null;
+  days: number;
+  cards: number[];
+  /** Left out, because something in them looks like a credential. */
+  withheld: number[];
 };
 export type Agent = {
   id: string;
@@ -58,6 +71,8 @@ export type Overview = {
   talks: OpenTalk[];
   saved: SavedTalk[];
   requests: Asked[];
+  news: News[];
+  writing: { busy: boolean; error: string | null };
   cards: Card[];
   agents: Agent[];
   projects: string[];
@@ -79,6 +94,8 @@ const EMPTY: Overview = {
   talks: [],
   saved: [],
   requests: [],
+  news: [],
+  writing: { busy: false, error: null },
   cards: [],
   agents: [],
   projects: [],
