@@ -301,3 +301,35 @@ test('a conversation follows the screen when the browser reports an inexact zoom
     .poll(() => page.evaluate(() => document.body.getBoundingClientRect().bottom))
     .toBe(390);
 });
+
+test('the deliveries are told, and customers only hear about what is live', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/cards/1');
+  await page.getByRole('button', { name: 'Está no ar' }).click();
+  await expect.poll(() => fake.sent).toEqual([{ path: 'cards/1/live', body: { live: true } }]);
+
+  await page.goto('/resumo');
+  await page.getByRole('button', { name: 'Escrever texto' }).click();
+  await page.getByLabel('Para quem').selectOption('customers');
+  await page.getByLabel('Período').selectOption('Últimos 30 dias');
+  await page.getByRole('button', { name: 'feat: entrega 1: está no ar' }).click();
+  await page.getByRole('button', { name: 'Escrever', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(fake.sent.slice(1)).toEqual([
+    { path: 'cards/1/live', body: { live: true } },
+    { path: 'news', body: { audience: 'customers', days: 30, project: null } },
+  ]);
+
+  const id = Date.now();
+  fake.overview.news = [
+    { id, audience: 'team', project: null, days: 7, cards: [1], withheld: [2] },
+  ];
+  // As on the phone: no clipboard outside https.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: {} }));
+  await page.reload();
+  await page.getByRole('button', { name: 'Resumo para o time' }).click();
+  await expect(page.getByText('Pix no carrinho')).toBeVisible();
+  await expect(page.getByText('parecer ter uma credencial: #2')).toBeVisible();
+  await page.getByRole('button', { name: 'Copiar texto' }).click();
+  await expect(page.getByRole('button', { name: 'Copiado' })).toBeVisible();
+});

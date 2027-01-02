@@ -9,7 +9,7 @@ use std::{
 /// One change at a time, so two screens cannot both replace the same document.
 static EDITING: Mutex<()> = Mutex::new(());
 
-const DEFAULTS: [(&str, &str); 9] = [
+const DEFAULTS: [(&str, &str); 10] = [
     ("dona-zuzu.md", include_str!("../agents/dona-zuzu.md")),
     ("pernilongo.md", include_str!("../agents/pernilongo.md")),
     ("muricoca.md", include_str!("../agents/muricoca.md")),
@@ -19,6 +19,7 @@ const DEFAULTS: [(&str, &str); 9] = [
     ("mosquiteiro.md", include_str!("../agents/mosquiteiro.md")),
     ("vaga-lume.md", include_str!("../agents/vaga-lume.md")),
     ("mucuim.md", include_str!("../agents/mucuim.md")),
+    ("zumbido.md", include_str!("../agents/zumbido.md")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +34,8 @@ pub enum Stage {
     Review,
     /// Uses the program and collects evidence. Runs on Claude Code, in a session of its own.
     Test,
+    /// Tells what was delivered, when asked. Runs on Claude Code without any tool.
+    Announce,
 }
 
 impl Stage {
@@ -43,6 +46,7 @@ impl Stage {
             Self::Build => "build",
             Self::Review => "review",
             Self::Test => "test",
+            Self::Announce => "announce",
         }
     }
 
@@ -53,6 +57,7 @@ impl Stage {
             Self::Build,
             Self::Review,
             Self::Test,
+            Self::Announce,
         ]
         .into_iter()
         .find(|stage| stage.as_str() == name)
@@ -267,7 +272,7 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
             "stage" => {
                 stage = Some(
                     Stage::parse(&value)
-                        .ok_or("`stage` must be intake, lead, build, review or test")?,
+                        .ok_or("`stage` must be intake, lead, build, review, test or announce")?,
                 );
             }
             // A typo would otherwise be ignored in silence.

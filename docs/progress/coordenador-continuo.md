@@ -26,6 +26,7 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Chat com OpenCode (PD-73), testado com o programa real.
 - [x] Editar agentes pela web (PD-74).
 - [x] Escala de agentes por card (PD-75), testada com a tech lead real.
+- [x] Textos sobre as entregas e marca de "no ar" (PD-76).
 - [x] Abrir uma PR real.
 - [x] Primeiras tarefas no repositório do piloto.
 - [ ] Ler tarefas do tracker e escrever o resultado nele.
@@ -51,4 +52,4 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 
 ## Bloqueios e próxima ação
 
-Teste do operador no celular. Depois, escala de agentes por card.
+Teste do operador no celular. Depois, os próximos agentes.

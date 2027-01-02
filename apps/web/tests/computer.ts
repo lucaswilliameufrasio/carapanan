@@ -22,6 +22,7 @@ export const card = (id: number, state: string, more = {}) => ({
   attempts: 0,
   pull_request: null,
   can_talk: false,
+  live_at_ms: null,
   updated_at_ms: Date.now() - HOUR,
   ...more,
 });
@@ -52,10 +53,13 @@ export async function computer(page: Page): Promise<Computer> {
       ],
       saved: [],
       requests: [],
+      news: [],
+      writing: { busy: false, error: null },
       cards,
       agents: [
         { id: 'dona-zuzu', name: 'Dona Zuzu', stage: 'intake', model: null, when: null },
         { id: 'mutuca', name: 'Mutuca', stage: 'build', model: null, when: null },
+        { id: 'zumbido', name: 'Zumbido', stage: 'announce', model: null, when: null },
       ],
       projects: ['/casa/loja'],
       events: [{ card: 1, at_ms: Date.now() - HOUR, kind: 'delivered', detail: '' }],
@@ -133,6 +137,10 @@ export async function computer(page: Page): Promise<Computer> {
     if (request.method() === 'POST') {
       fake.sent.push({ path, body: request.postDataJSON() });
       return route.fulfill({ json: path === 'talks' ? { id: 7 } : {} });
+    }
+    if (path.startsWith('news/')) {
+      const [news] = fake.overview.news as object[];
+      return route.fulfill({ json: { ...news, text: '## Novo\n\n- Pix no carrinho' } });
     }
     const id = Number(/^cards\/(\d+)$/.exec(path)?.[1]);
     if (id) {

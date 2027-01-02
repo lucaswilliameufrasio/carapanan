@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '#lib/app.svelte.ts';
   import CardRow from '#lib/CardRow.svelte';
+  import News from '#lib/News.svelte';
   import { bars, PERIODS } from '#lib/summary.ts';
 
   const RANGES = ['Últimos 7 dias', 'Últimas 4 semanas', 'Últimos 12 meses'];
@@ -62,6 +63,7 @@
     {:else}Selecione uma barra para ver os detalhes.{/if}
   </div>
 </div>
+<News />
 <div class="row section"><h2>Entregas recentes</h2></div>
 <div class="panel">
   {#each delivered as card (card.id)}<CardRow {card} />{:else}

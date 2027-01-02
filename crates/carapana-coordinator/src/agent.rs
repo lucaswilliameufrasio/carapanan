@@ -97,6 +97,8 @@ pub trait Agents {
 /// What one Claude Code run may do besides reading the worktree.
 #[derive(Clone, Copy)]
 enum Access<'a> {
+    /// Only think and answer.
+    Nothing,
     Read,
     /// Read, and answer with a `Proposal`.
     Propose,
@@ -204,6 +206,9 @@ impl ClaudeExecutor {
             }
         };
         match access {
+            Access::Nothing => {
+                command.args(["--tools", ""]);
+            }
             Access::Read => {
                 command.args(["--tools", "Read,Grep,Glob"]);
             }
@@ -252,6 +257,25 @@ impl ClaudeExecutor {
         }
         let output = std::fs::read(evidence.join(format!("{}.json", role.id)))?;
         read_proposal(&output)
+    }
+
+    /// A run without tools that answers with a text.
+    pub(crate) fn write(
+        &self,
+        role: &Role,
+        prompt: &str,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<String, CoordinatorError> {
+        let empty = evidence.join("empty");
+        std::fs::create_dir_all(&empty)?;
+        match self.execute(role, prompt, None, &empty, Access::Nothing, evidence, stop)? {
+            ExecutorOutcome::Finished { summary, .. } if !summary.trim().is_empty() => Ok(summary),
+            ExecutorOutcome::Finished { .. } => {
+                Err(CoordinatorError::refused("o agente não escreveu nada"))
+            }
+            ExecutorOutcome::Unavailable { reason, .. } => Err(CoordinatorError::refused(reason)),
+        }
     }
 
     /// A run that ends in a verdict. Always a new session: it must not inherit the builder's

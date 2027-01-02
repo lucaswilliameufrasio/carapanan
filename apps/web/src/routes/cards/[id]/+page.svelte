@@ -303,6 +303,9 @@
         <br />
         <h3 aria-level="2">{owner?.name ?? 'Equipe'}</h3>
         <p>{CARD_STATES[card.state][0]} · {folderName(card.project)} #{card.id}</p>
+        {#if line?.live_at_ms}
+          <p>No ar desde {new Date(line.live_at_ms).toLocaleDateString('pt-BR')}</p>
+        {/if}
         {#if card.commit}<div class="branch">{card.commit.slice(0, 10)}</div>{/if}
         <div class="actions">
           {#if card.pull_request}
@@ -310,6 +313,14 @@
             <a class="outline button" href={card.pull_request} target="_blank" rel="noreferrer">
               <Icon name="PullRequest" />PR #{card.pull_request.split('/').at(-1)}
             </a>
+          {/if}
+          {#if card.state === 'delivered'}
+            <button
+              class={line?.live_at_ms ? 'link' : 'outline'}
+              onclick={() => app.act(() => post(`cards/${id}/live`, { live: !line?.live_at_ms }))}
+            >
+              {line?.live_at_ms ? 'Desmarcar' : 'Está no ar'}
+            </button>
           {/if}
           {#if ['ready', 'needs_operator', 'verified'].includes(card.state)}
             <button class="link" onclick={() => (cancelling = true)}>Cancelar card</button>

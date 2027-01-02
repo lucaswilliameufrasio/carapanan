@@ -18,14 +18,14 @@ use axum::{
     routing::{get, post},
 };
 use carapana_coordinator::{
-    CoordinatorError, Device, Engine, Opening, Role, Stage, Task, TaskEvent, TaskState,
-    remove_role, role_document, save_role,
+    Audience, CoordinatorError, Device, Engine, News, Opening, Role, Stage, Task, TaskEvent,
+    TaskState, news_cards, remove_role, role_document, save_role, saved_news,
 };
 use futures_util::{Stream, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     path::PathBuf,
     sync::Arc,
@@ -33,6 +33,8 @@ use std::{
 };
 use tokio::{sync::watch, task::spawn_blocking};
 
+/// Texts about the deliveries the page lists.
+const RECENT_NEWS: usize = 20;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Streamed text arrives many times a second; a screen does not need each piece alone.
 const SETTLE: Duration = Duration::from_millis(60);
@@ -122,6 +124,9 @@ pub(crate) fn router(hub: Arc<Hub>, access: Access, assets: PathBuf) -> Router {
         .route("/cards/{id}/files/{*path}", get(card_file))
         .route("/cards/{id}/retry", post(retry))
         .route("/cards/{id}/{decision}", post(decide))
+        .route("/cards/{id}/live", post(live))
+        .route("/news", post(write_news))
+        .route("/news/{id}", get(news))
         .route("/requests", post(request))
         .route("/requests/{id}/forget", post(forget))
         .route("/devices/link", post(link))
@@ -228,6 +233,13 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
         let store = hub.store();
         let tasks = store.list()?;
         let chats = store.all_chats()?;
+        let live = store.live()?;
+        // Read before the texts, so a text that just ended is never missing.
+        let writing = hub.writing();
+        let told: Vec<Value> = saved_news(&hub.home.data, RECENT_NEWS)?
+            .iter()
+            .map(news_line)
+            .collect();
         let projects: BTreeSet<&PathBuf> = tasks
             .iter()
             .map(|task| &task.spec.repository)
@@ -254,7 +266,13 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
             "talks": open,
             "saved": saved,
             "requests": hub.requests(),
-            "cards": tasks.iter().rev().map(card_line).collect::<Vec<_>>(),
+            "news": told,
+            "writing": writing,
+            "cards": tasks
+                .iter()
+                .rev()
+                .map(|task| card_line(task, &live))
+                .collect::<Vec<_>>(),
             "agents": roles.iter().map(role_line).collect::<Vec<_>>(),
             "projects": projects,
             "events": store
@@ -279,7 +297,7 @@ fn role_line(role: &Role) -> Value {
     })
 }
 
-fn card_line(task: &Task) -> Value {
+fn card_line(task: &Task, live: &BTreeMap<i64, i64>) -> Value {
     json!({
         "id": task.id,
         "title": shown::clean(&task.spec.title),
@@ -293,6 +311,8 @@ fn card_line(task: &Task) -> Value {
         "can_talk": task.agent_session.is_some()
             && task.worktree.is_some()
             && !matches!(task.state, TaskState::Running | TaskState::Publishing),
+        // When the operator said it reached production.
+        "live_at_ms": live.get(&task.id),
         "updated_at_ms": task.updated_at_ms,
     })
 }
@@ -482,7 +502,7 @@ async fn card(State(server): State<Server>, Path(id): Path<i64>) -> Answer {
                 .ok()
                 .map(|text| shown::clean(&text))
         };
-        let mut card = card_line(&task);
+        let mut card = card_line(&task, &store.live()?);
         card["request"] = json!(shown::clean(&task.spec.request));
         card["checks"] = json!(task.spec.checks);
         card["commit"] = json!(task.head_commit);
@@ -636,7 +656,93 @@ async fn decide(State(server): State<Server>, Path((id, decision)): Path<(i64, S
             return Err(Failure::Gone);
         }
         store.transition(id, from, to, detail, now_ms())?;
-        Ok(Json(card_line(&store.get(id)?)))
+        Ok(Json(card_line(&store.get(id)?, &store.live()?)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Live {
+    live: bool,
+}
+
+/// What reached production. Only the operator knows, and only a delivered card can.
+async fn live(
+    State(server): State<Server>,
+    Path(id): Path<i64>,
+    Json(Live { live }): Json<Live>,
+) -> Answer {
+    blocking(move || {
+        let mut store = server.hub.store();
+        store.get(id).map_err(|_| Failure::NotFound)?;
+        if !store.set_live(id, live, now_ms())? {
+            return Err(Failure::Gone);
+        }
+        Ok(Json(card_line(&store.get(id)?, &store.live()?)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct NewNews {
+    audience: Audience,
+    project: Option<PathBuf>,
+    days: u32,
+}
+
+async fn write_news(State(server): State<Server>, Json(wanted): Json<NewNews>) -> Answer {
+    blocking(move || {
+        let hub = &server.hub;
+        let days = wanted.days.clamp(1, 3660);
+        let project = wanted.project;
+        let cards = news_cards(
+            &hub.store(),
+            wanted.audience,
+            project.as_deref(),
+            days,
+            now_ms(),
+        )?;
+        if cards.is_empty() {
+            return Err(Failure::Refused(
+                if wanted.audience == Audience::Customers {
+                    "Nada marcado como no ar neste período. Marque os cards que já estão no ar."
+                } else {
+                    "Nenhuma entrega neste período."
+                }
+                .into(),
+            ));
+        }
+        if hub.write_news(wanted.audience, project, days) {
+            Ok(Json(json!({})))
+        } else {
+            Err(Failure::Refused(
+                "Já há um texto sendo escrito. Espere ele terminar.".into(),
+            ))
+        }
+    })
+    .await
+}
+
+fn news_line(news: &News) -> Value {
+    json!({
+        "id": news.id,
+        "audience": news.audience,
+        "project": news.project,
+        "days": news.days,
+        "cards": news.cards,
+        "withheld": news.withheld,
+    })
+}
+
+async fn news(State(server): State<Server>, Path(id): Path<i64>) -> Answer {
+    blocking(move || {
+        let news = saved_news(&server.hub.home.data, RECENT_NEWS)?
+            .into_iter()
+            .find(|news| news.id == id)
+            .ok_or(Failure::NotFound)?;
+        let mut line = news_line(&news);
+        line["text"] = json!(shown::clean(&news.text));
+        Ok(Json(line))
     })
     .await
 }
@@ -687,7 +793,7 @@ async fn retry(
             "approved by the operator",
             now,
         )?;
-        Ok(Json(card_line(&store.get(id)?)))
+        Ok(Json(card_line(&store.get(id)?, &store.live()?)))
     })
     .await
 }

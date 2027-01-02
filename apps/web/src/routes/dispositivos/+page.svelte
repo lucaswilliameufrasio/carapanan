@@ -2,6 +2,7 @@
   import { post } from '#lib/api.ts';
   import { app, type Device } from '#lib/app.svelte.ts';
   import Badge from '#lib/Badge.svelte';
+  import { copy } from '#lib/copy.ts';
   import Icon from '#lib/Icon.svelte';
   import Modal from '#lib/Modal.svelte';
   import { ago } from '#lib/words.ts';
@@ -16,15 +17,6 @@
     await app.act(async () => {
       link = (await post<{ link: string }>('devices/link')).link;
     });
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(link);
-      copied = true;
-    } catch {
-      // Outside https the browser refuses, and the link stays selectable.
-    }
   }
 </script>
 
@@ -71,7 +63,9 @@
     <p>Abra este link no outro aparelho em até dez minutos. Ele funciona uma vez.</p>
     <div class="block">{link}</div>
     <p>Quem abrir o link ganha o mesmo acesso que você. Não o envie a outra pessoa.</p>
-    <button class="primary" onclick={copy}>{copied ? 'Copiado' : 'Copiar link'}</button>
+    <button class="primary" onclick={async () => (copied = await copy(link))}>
+      {copied ? 'Copiado' : 'Copiar link'}
+    </button>
   </Modal>
 {/if}
 {#if revoking}

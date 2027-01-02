@@ -113,8 +113,9 @@ com as provas. O merge é seu.
 | Mosquiteiro | Segurança. Entra quando o card mexe em acesso, dados ou dependências.     | Claude Code, em outra sessão             |
 | Vaga-lume   | Design. Entra quando uma tela ou um texto muda.                           | Claude Code, em outra sessão             |
 | Mucuim      | Desempenho. Entra quando algo pode ficar lento.                           | Claude Code, em outra sessão             |
+| Zumbido     | Comunicação. Conta o que foi entregue, quando você pede.                  | Claude Code, sem ferramentas             |
 
-Maruim e Antenor conferem todo card. Os três últimos só entram quando a Muriçoca chama, e o relatório
+Maruim e Antenor conferem todo card. Mosquiteiro, Vaga-lume e Mucuim só entram quando a Muriçoca chama, e o relatório
 diz quem ficou de fora.
 
 Cada agente é um documento Markdown em uma pasta que `carapanan work agents` mostra. Edite o papel,
@@ -139,12 +140,21 @@ carapanan work ask pernilongo --like 1 --file relatos.md
 
 `--like` copia o repositório e as checagens de uma tarefa que já existe.
 
-`stage` é `intake`, `lead`, `build`, `review` ou `test`. É preciso ter exatamente um `build` e no máximo um
+`stage` é `intake`, `lead`, `build`, `review`, `test` ou `announce`. É preciso ter exatamente um `build` e no máximo um
 `lead`; os outros são opcionais, e todos os chamados precisam aprovar. `when` serve
 para `review` e `test`: diz à tech lead quando chamar. Sem ele, o agente entra em todo card. `carapanan work agents --restore` traz de
 volta os padrões que faltam. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
 diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
 revisão ou teste.
+
+O Zumbido escreve um resumo para o time, um changelog técnico ou as novidades para clientes. Nada é
+enviado a ninguém. Os clientes só ouvem sobre o que você marcou como no ar:
+
+```sh
+carapanan work news --to team --days 7
+carapanan work live 1
+carapanan work news --to customers --days 30
+```
 
 Precisa de Linux, `git`, `bwrap`, `claude` com login feito em `claude auth login` e `opencode`.
 

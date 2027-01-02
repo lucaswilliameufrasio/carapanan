@@ -69,7 +69,23 @@ export const STAGES: Record<string, string> = {
   build: 'Desenvolvimento',
   review: 'Revisão de código',
   test: 'Testes',
+  announce: 'Comunicação',
 };
+
+/** Who a text about the deliveries is for. */
+export const AUDIENCES = {
+  team: 'Resumo para o time',
+  technical: 'Changelog técnico',
+  customers: 'Novidades para clientes',
+};
+
+export const SPANS: [number, string][] = [
+  [1, 'Último dia'],
+  [7, 'Últimos 7 dias'],
+  [30, 'Últimos 30 dias'],
+  [90, 'Últimos 3 meses'],
+  [365, 'Último ano'],
+];
 
 /** The stages an agent can have: one writes the code, and at most one leads. */
 export function agentStages(team: { id: string; stage: string }[], id?: string): string[] {
@@ -112,6 +128,8 @@ export const EVENTS: Record<string, { text: string; stage: string | null }> = {
   verified: { text: 'verificou', stage: 'test' },
   needs_operator: { text: 'precisa de você em', stage: 'lead' },
   delivered: { text: 'entregou', stage: null },
+  live: { text: 'marcou como no ar', stage: null },
+  not_live: { text: 'tirou do ar', stage: null },
   cancelled: { text: 'cancelou', stage: null },
 };
 

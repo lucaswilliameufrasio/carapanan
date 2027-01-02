@@ -2,6 +2,7 @@ use crate::{CoordinatorError, chat::Engine};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::OpenOptions,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -503,6 +504,43 @@ impl Store {
             [path_text(workspace)?],
             |row| row.get(0),
         )?)
+    }
+
+    /// When each task was delivered for the last time.
+    pub fn delivered(&self) -> Result<BTreeMap<i64, i64>, CoordinatorError> {
+        let mut statement = self.connection.prepare(
+            "SELECT task_id, MAX(at_ms) FROM events WHERE kind = 'delivered' GROUP BY task_id",
+        )?;
+        let tasks = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(tasks)
+    }
+
+    /// The tasks the operator said are in production, and since when.
+    pub fn live(&self) -> Result<BTreeMap<i64, i64>, CoordinatorError> {
+        let mut statement = self.connection.prepare(
+            "SELECT task_id, at_ms FROM events
+             WHERE kind = 'live' AND id IN (
+                 SELECT MAX(id) FROM events WHERE kind IN ('live', 'not_live') GROUP BY task_id
+             )",
+        )?;
+        let tasks = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(tasks)
+    }
+
+    /// Record that a delivered task is in production, or that it is not. False when nothing
+    /// changed: it was already so, or it was not delivered.
+    pub fn set_live(&mut self, id: i64, live: bool, now_ms: i64) -> Result<bool, CoordinatorError> {
+        let changes =
+            self.get(id)?.state == TaskState::Delivered && self.live()?.contains_key(&id) != live;
+        if changes {
+            let kind = if live { "live" } else { "not_live" };
+            self.record(id, kind, "said by the operator", now_ms)?;
+        }
+        Ok(changes)
     }
 
     pub fn record(
