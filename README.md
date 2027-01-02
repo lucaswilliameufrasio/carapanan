@@ -106,6 +106,7 @@ com as provas. O merge é seu.
 | ----------- | ------------------------------------------------------------------------- | ---------------------------------------- |
 | Dona Zuzu   | Product owner. Transforma ideia em cards.                                 | Claude Code, só leitura                  |
 | Pernilongo  | Suporte. Junta relatos, acha a causa e rascunha a resposta.               | Claude Code, só leitura                  |
+| Pium        | Pesquisa. Diz se a ideia vale a pena antes de alguém construir.           | Claude Code, projeto e web separados     |
 | Muriçoca    | Tech lead. Zumbe no ouvido até o card andar: planeja, confere e destrava. | Claude Code, só leitura                  |
 | Mutuca      | Executa. Não larga até resolver.                                          | Claude Code, em worktree própria         |
 | Maruim      | Revisa. Pequeno, passa por qualquer brecha.                               | Modelo de outra família, sem ferramentas |
@@ -123,7 +124,7 @@ apague o arquivo para tirar o agente ou crie outro:
 
 ```md
 ---
-name: Pium
+name: Grilo
 stage: test
 when: o card muda um texto que vai para clientes
 ---
@@ -140,12 +141,19 @@ carapanan work ask pernilongo --like 1 --file relatos.md
 
 `--like` copia o repositório e as checagens de uma tarefa que já existe.
 
-`stage` é `intake`, `lead`, `build`, `review`, `test` ou `announce`. É preciso ter exatamente um `build` e no máximo um
+`stage` é `intake`, `research`, `lead`, `build`, `review`, `test` ou `announce`. É preciso ter exatamente um `build` e no máximo um
 `lead`; os outros são opcionais, e todos os chamados precisam aprovar. `when` serve
 para `review` e `test`: diz à tech lead quando chamar. Sem ele, o agente entra em todo card. `carapanan work agents --restore` traz de
 volta os padrões que faltam. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
 diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
 revisão ou teste.
+
+O Pium responde se uma ideia vale a pena, com as fontes, e não cria card. Uma execução lê o projeto
+sem web, outra busca na web sem ver o projeto, e uma terceira, sem ferramentas, junta as duas:
+
+```sh
+carapanan work research --repo ~/projetos/loja "salvar o carrinho para depois"
+```
 
 O Zumbido escreve um resumo para o time, um changelog técnico ou as novidades para clientes. Nada é
 enviado a ninguém. Os clientes só ouvem sobre o que você marcou como no ar:

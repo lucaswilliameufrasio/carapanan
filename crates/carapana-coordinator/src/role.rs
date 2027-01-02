@@ -9,7 +9,7 @@ use std::{
 /// One change at a time, so two screens cannot both replace the same document.
 static EDITING: Mutex<()> = Mutex::new(());
 
-const DEFAULTS: [(&str, &str); 10] = [
+const DEFAULTS: [(&str, &str); 11] = [
     ("dona-zuzu.md", include_str!("../agents/dona-zuzu.md")),
     ("pernilongo.md", include_str!("../agents/pernilongo.md")),
     ("muricoca.md", include_str!("../agents/muricoca.md")),
@@ -19,6 +19,7 @@ const DEFAULTS: [(&str, &str); 10] = [
     ("mosquiteiro.md", include_str!("../agents/mosquiteiro.md")),
     ("vaga-lume.md", include_str!("../agents/vaga-lume.md")),
     ("mucuim.md", include_str!("../agents/mucuim.md")),
+    ("pium.md", include_str!("../agents/pium.md")),
     ("zumbido.md", include_str!("../agents/zumbido.md")),
 ];
 
@@ -26,6 +27,9 @@ const DEFAULTS: [(&str, &str); 10] = [
 pub enum Stage {
     /// Turns a message into proposed tasks, when asked. Runs on Claude Code and can only read.
     Intake,
+    /// Says if an idea is worth building, when asked. Runs on Claude Code; what reads the project has no
+    /// web, and what searches the web has no project.
+    Research,
     /// Plans the task and follows it up. Runs on Claude Code and can only read.
     Lead,
     /// Writes the change. Runs on Claude Code.
@@ -42,6 +46,7 @@ impl Stage {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Intake => "intake",
+            Self::Research => "research",
             Self::Lead => "lead",
             Self::Build => "build",
             Self::Review => "review",
@@ -53,6 +58,7 @@ impl Stage {
     pub fn parse(name: &str) -> Option<Self> {
         [
             Self::Intake,
+            Self::Research,
             Self::Lead,
             Self::Build,
             Self::Review,
@@ -270,10 +276,9 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
             "model" => model = Some(value),
             "when" => when = Some(value),
             "stage" => {
-                stage = Some(
-                    Stage::parse(&value)
-                        .ok_or("`stage` must be intake, lead, build, review, test or announce")?,
-                );
+                stage = Some(Stage::parse(&value).ok_or(
+                    "`stage` must be intake, research, lead, build, review, test or announce",
+                )?);
             }
             // A typo would otherwise be ignored in silence.
             other => return Err(format!("unknown key `{other}`")),

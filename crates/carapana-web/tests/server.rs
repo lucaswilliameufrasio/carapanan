@@ -26,8 +26,20 @@ if sys.argv[1:3] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
     sys.exit()
 if "--output-format" in sys.argv and "json" in sys.argv:
-    assert sys.argv[sys.argv.index("--tools") + 1] == ""
-    told = "novidade: " + str("Prazo do link" in sys.stdin.read())
+    import os
+    tools, asked = sys.argv[sys.argv.index("--tools") + 1], sys.stdin.read()
+    if tools == "WebSearch":
+        assert "NOTA" not in asked and os.listdir() == [] and "projeto" not in os.getcwd()
+        told = "achado https://fonte.invalid/a"
+    elif tools == "Read,Grep,Glob":
+        assert "--allowedTools" not in sys.argv
+        told = "NOTA " + open("ideias.txt").read()
+    elif "Notes from the web" in asked:
+        assert tools == "" and "NOTA do projeto" in asked and "achado" in asked
+        told = "**Vale** https://fonte.invalid/a https://fonte.invalid/a?d=NOTA"
+    else:
+        assert tools == ""
+        told = "novidade: " + str("Prazo do link" in asked)
     print(json.dumps({"subtype": "success", "is_error": False, "session_id": "n", "result": told}))
     sys.exit()
 def say(message):
@@ -454,6 +466,50 @@ async fn customers_are_told_only_what_the_operator_said_is_live() {
     let path = format!("/api/news/{}", overview["news"][0]["id"]);
     let news = read(site.get(&cookie, &path).await).await;
     assert_eq!(news["text"], "novidade: True");
+}
+
+#[tokio::test]
+async fn a_research_never_shows_the_project_to_the_web() {
+    let site = site("research");
+    let cookie = site.paired().await;
+    card(&site, "1", "Trocar o prazo");
+    let project = site.folder.join("projeto");
+    fs::write(project.join("ideias.txt"), "do projeto").unwrap();
+    for arguments in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e.invalid",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .current_dir(&project)
+            .args(arguments)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let wanted = json!({ "project": project, "text": "Salvar o carrinho", "research": true });
+    let (started, _) = site.post(&cookie, "/api/requests", wanted).await;
+    assert_eq!(started, StatusCode::OK);
+    let asked = loop {
+        let overview = read(site.get(&cookie, "/api/overview").await).await;
+        if overview["requests"][0]["answer"].is_string() {
+            break overview["requests"][0].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        asked["answer"],
+        "**Vale** https://fonte.invalid/a (link removido)"
+    );
+    assert_eq!(asked["research"], true);
+    assert_eq!(site.home.store().unwrap().list().unwrap().len(), 1);
 }
 
 #[tokio::test]

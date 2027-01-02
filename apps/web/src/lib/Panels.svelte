@@ -29,6 +29,7 @@
   let agent = $state('');
   let engine = $state<Engine>('claude');
   let text = $state('');
+  let research = $state(false);
   let busy = $state(false);
   const found = (value: string) => plain(value).includes(plain(wanted.trim()));
   const projects = $derived(app.data.projects);
@@ -68,8 +69,9 @@
   async function request(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
-    if (await app.act(() => post('requests', { project: folder, text }))) {
+    if (await app.act(() => post('requests', { project: folder, text, research }))) {
       text = '';
+      research = false;
       visit(resolve('/'));
     }
     busy = false;
@@ -236,6 +238,14 @@
             {/each}
           </select>
         </label>
+        {#if app.ofStage('research')}
+          <label>
+            Por onde começar<select bind:value={research}>
+              <option value={false}>Propor os cards</option>
+              <option value={true}>Pesquisar se vale a pena</option>
+            </select>
+          </label>
+        {/if}
         <label>
           O que você precisa?<textarea
             bind:value={text}
@@ -243,11 +253,16 @@
             required></textarea>
         </label>
         <p>
-          {app.ofStage('intake')?.name ?? 'Um agente'} vai propor os cards. Nada começa antes de você
-          aprovar.
+          {#if research}
+            {app.ofStage('research')?.name} vai ler o projeto e buscar na web. As buscas podem conter
+            partes deste texto, mas nunca o código.
+          {:else}
+            {app.ofStage('intake')?.name ?? 'Um agente'} vai propor os cards. Nada começa antes de você
+            aprovar.
+          {/if}
         </p>
         {#if app.message}<p class="error" role="alert">{app.message}</p>{/if}
-        <button class="primary" disabled={busy}>Criar proposta</button>
+        <button class="primary" disabled={busy}>{research ? 'Pesquisar' : 'Criar proposta'}</button>
       </form>
     {:else}
       <p>

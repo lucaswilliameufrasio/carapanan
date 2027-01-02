@@ -3852,3 +3852,7 @@ dialog:has(#results) input {
     padding-bottom: calc(92px + var(--safe));
   }
 }
+
+.notice > .prose {
+  margin-block: 14px;
+}

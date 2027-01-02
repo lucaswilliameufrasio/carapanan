@@ -65,6 +65,7 @@ export function modelGroups<M extends { name: string }>(models: M[]): [string, M
 
 export const STAGES: Record<string, string> = {
   intake: 'Produto',
+  research: 'Pesquisa',
   lead: 'Líder técnica',
   build: 'Desenvolvimento',
   review: 'Revisão de código',

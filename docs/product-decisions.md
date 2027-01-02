@@ -1800,3 +1800,20 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
 - O agente roda sem ferramentas. Ele recebe o pedido, o que mudou e, no changelog técnico, as
   evidências e o link da PR. Um card com credencial fica de fora, e a página avisa.
 - Uma integração com a plataforma de deploy poderá marcar os cards sozinha no futuro.
+
+## PD-77 — O Pium pesquisa a ideia sem juntar código e web
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador.
+
+- Um agente com `stage: research` diz se uma ideia vale a pena, com fontes e o menor teste possível.
+  Ele não cria card nem muda código. O operador pode mandar o resultado para quem escreve os cards.
+- São três execuções. Uma lê o projeto sem web. Outra busca na web e recebe só a ideia. A última não
+  tem ferramentas e junta as duas.
+- A execução da web só busca, não abre endereços. O Claude Code conta ao agente o e-mail do operador,
+  e uma página maliciosa poderia pedir que ele abrisse um endereço com esse dado.
+- A resposta perde todo link que não veio da busca nem da ideia. Um link montado poderia levar
+  trechos do código para fora com um toque.
+- Limites: as buscas podem conter partes da ideia, e a pesquisa vê o resumo da busca, não a página
+  inteira.

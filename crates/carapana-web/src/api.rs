@@ -814,11 +814,18 @@ fn refuse_credential(text: &str) -> Result<(), Failure> {
 struct NewRequest {
     project: PathBuf,
     text: String,
+    /// Only say if it is worth building.
+    #[serde(default)]
+    research: bool,
 }
 
 async fn request(
     State(server): State<Server>,
-    Json(NewRequest { project, text }): Json<NewRequest>,
+    Json(NewRequest {
+        project,
+        text,
+        research,
+    }): Json<NewRequest>,
 ) -> Answer {
     blocking(move || {
         refuse_credential(&text)?;
@@ -832,7 +839,7 @@ async fn request(
         if !known {
             return Err(Failure::NotFound);
         }
-        if server.hub.request(now_ms(), project, text) {
+        if server.hub.request(now_ms(), project, text, research) {
             Ok(Json(json!({})))
         } else {
             Err(Failure::Refused(

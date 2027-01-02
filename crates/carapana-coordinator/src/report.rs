@@ -121,6 +121,7 @@ fn kind(stage: Stage) -> &'static str {
         Stage::Build => "execução",
         Stage::Review => "revisão",
         Stage::Test => "teste",
+        Stage::Research => "pesquisa",
         Stage::Announce => "comunicação",
     }
 }

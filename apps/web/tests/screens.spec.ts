@@ -333,3 +333,25 @@ test('the deliveries are told, and customers only hear about what is live', asyn
   await page.getByRole('button', { name: 'Copiar texto' }).click();
   await expect(page.getByRole('button', { name: 'Copiado' })).toBeVisible();
 });
+
+test('an idea is researched first and then becomes cards', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Novo pedido' }).click();
+  await page.getByLabel('Por onde começar').selectOption('Pesquisar se vale a pena');
+  await page.getByLabel('O que você precisa?').fill('Salvar o carrinho');
+  await page.getByRole('button', { name: 'Pesquisar', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  const project = '/casa/loja';
+  expect(fake.sent).toEqual([
+    { path: 'requests', body: { project, text: 'Salvar o carrinho', research: true } },
+  ]);
+
+  const asked = { id: 1, project, text: 'Salvar o carrinho', research: true, failed: false };
+  fake.overview.requests = [{ ...asked, answer: '**Vale a pena**' }];
+  await page.reload();
+  await page.getByRole('button', { name: 'Transformar em cards' }).click();
+  await expect.poll(() => fake.sent.length).toBe(2);
+  const text = 'Salvar o carrinho\n\n# Pesquisa já feita\n\n**Vale a pena**';
+  expect(fake.sent[1]).toEqual({ path: 'requests', body: { project, text } });
+});

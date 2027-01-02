@@ -99,6 +99,9 @@ pub trait Agents {
 enum Access<'a> {
     /// Only think and answer.
     Nothing,
+    /// Search the web and nothing else. It cannot open an address, so no page can receive what the
+    /// agent knows: Claude Code tells it the operator's email.
+    Search,
     Read,
     /// Read, and answer with a `Proposal`.
     Propose,
@@ -209,6 +212,9 @@ impl ClaudeExecutor {
             Access::Nothing => {
                 command.args(["--tools", ""]);
             }
+            Access::Search => {
+                command.args(["--tools", "WebSearch", "--allowedTools", "WebSearch"]);
+            }
             Access::Read => {
                 command.args(["--tools", "Read,Grep,Glob"]);
             }
@@ -269,7 +275,44 @@ impl ClaudeExecutor {
     ) -> Result<String, CoordinatorError> {
         let empty = evidence.join("empty");
         std::fs::create_dir_all(&empty)?;
-        match self.execute(role, prompt, None, &empty, Access::Nothing, evidence, stop)? {
+        self.answer(role, prompt, &empty, Access::Nothing, evidence, stop)
+    }
+
+    /// A run that searches the web, sees no file and answers with a text.
+    pub(crate) fn search(
+        &self,
+        role: &Role,
+        prompt: &str,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<String, CoordinatorError> {
+        let empty = evidence.join("empty");
+        std::fs::create_dir_all(&empty)?;
+        self.answer(role, prompt, &empty, Access::Search, evidence, stop)
+    }
+
+    /// A run that reads a directory and answers with a text.
+    pub(crate) fn read(
+        &self,
+        role: &Role,
+        prompt: &str,
+        source: &Path,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<String, CoordinatorError> {
+        self.answer(role, prompt, source, Access::Read, evidence, stop)
+    }
+
+    fn answer(
+        &self,
+        role: &Role,
+        prompt: &str,
+        directory: &Path,
+        access: Access<'_>,
+        evidence: &Path,
+        stop: &AtomicBool,
+    ) -> Result<String, CoordinatorError> {
+        match self.execute(role, prompt, None, directory, access, evidence, stop)? {
             ExecutorOutcome::Finished { summary, .. } if !summary.trim().is_empty() => Ok(summary),
             ExecutorOutcome::Finished { .. } => {
                 Err(CoordinatorError::refused("o agente não escreveu nada"))

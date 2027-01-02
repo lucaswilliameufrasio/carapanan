@@ -193,7 +193,7 @@ o contrário.
 | --------- | ----------- | --------------------------------------------------------- | ----------------------------- |
 | Decidir   | Dona Zuzu   | Product owner: transforma ideia em card                   | funciona                      |
 | Decidir   | Pernilongo  | Suporte: junta relatos, acha a causa, rascunha a resposta | funciona, com relatos colados |
-| Decidir   | Pium        | Pesquisa: testa a ideia antes de construir                | quarta leva                   |
+| Decidir   | Pium        | Pesquisa: testa a ideia antes de construir                | funciona, quando você pede    |
 | Construir | Muriçoca    | Tech lead: planeja, acompanha e destrava                  | funciona                      |
 | Construir | Vaga-lume   | Design: jornada, textos e consistência das telas          | funciona, quando chamado      |
 | Construir | Mutuca      | Executa                                                   | funciona                      |
