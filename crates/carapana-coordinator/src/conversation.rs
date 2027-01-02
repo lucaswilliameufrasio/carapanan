@@ -445,6 +445,8 @@ impl Talk {
             self.notice("Pare o agente antes de trocar de conversa.");
         } else if !self.queue.is_empty() {
             self.notice("Há mensagens na fila. Retome ou remova antes de trocar.");
+        } else if self.proposing {
+            self.notice("Os cards desta conversa ainda estão sendo propostos. Espere para trocar.");
         } else {
             return true;
         }

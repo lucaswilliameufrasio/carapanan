@@ -36,7 +36,7 @@ const SETTLE: Duration = Duration::from_millis(60);
 /// How often an open stream checks that its device was not revoked.
 const RECHECK: Duration = Duration::from_secs(5);
 const DEVICE_SEEN_MS: i64 = 60 * 1000;
-const RECENT_EVENTS: usize = 80;
+const RECENT_EVENTS: i64 = 80;
 
 #[derive(Clone)]
 struct Server {
@@ -250,11 +250,8 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
             "agents": roles.iter().map(role_line).collect::<Vec<_>>(),
             "projects": projects,
             "events": store
-                .events_since(0)?
+                .latest_events(RECENT_EVENTS)?
                 .iter()
-                .rev()
-                .filter(|event| event.kind != "check")
-                .take(RECENT_EVENTS)
                 .map(event_line)
                 .collect::<Vec<_>>(),
             "devices": store.devices()?,
@@ -466,12 +463,7 @@ async fn card(State(server): State<Server>, Path(id): Path<i64>) -> Answer {
         let hub = &server.hub;
         let store = hub.store();
         let task = store.get(id).map_err(|_| Failure::NotFound)?;
-        let events: Vec<Value> = store
-            .events_since(0)?
-            .into_iter()
-            .filter(|event| event.task_id == id)
-            .map(|event| event_line(&event))
-            .collect();
+        let events: Vec<Value> = store.events_of(id)?.iter().map(event_line).collect();
         let evidence = evidence_folder(hub, id);
         let read = |name: &str| {
             std::fs::read_to_string(evidence.join(name))
@@ -596,6 +588,13 @@ async fn retry(
             return Err(Failure::Gone);
         }
         let now = now_ms();
+        // In place before a running coordinator can pick the card up, and before the card moves: if
+        // it cannot be written, the card stays where the operator can answer again.
+        let folder = evidence_folder(&server.hub, id);
+        let guidance = format!("The operator says:\n\n{}\n", message.trim());
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join("feedback.md"), guidance))
+            .map_err(CoordinatorError::from)?;
         store.transition(
             id,
             &from,
@@ -603,12 +602,6 @@ async fn retry(
             "sent back by the operator",
             now,
         )?;
-        // In place before a running coordinator can pick the card up.
-        let folder = evidence_folder(&server.hub, id);
-        let guidance = format!("The operator says:\n\n{}\n", message.trim());
-        std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(folder.join("feedback.md"), guidance))
-            .map_err(CoordinatorError::from)?;
         store.transition(
             id,
             &[TaskState::Proposed],

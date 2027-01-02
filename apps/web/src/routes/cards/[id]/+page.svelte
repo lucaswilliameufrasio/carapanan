@@ -34,7 +34,8 @@
   let allPictures = $state(false);
   let reading = $state<{ name: string; text: string } | null>(null);
   let cancelling = $state(false);
-  const id = $derived(Number(page.params.id));
+  // The layout makes a new screen for each address, so this one never changes.
+  const id = Number(page.params.id);
   const line = $derived(app.data.cards.find((one) => one.id === id));
   /** Changes when the card does, and at every refresh while an agent has it. */
   const moved = $derived(
@@ -106,26 +107,19 @@
 
   // The list is refreshed all the time; the details only when the card moved or is moving.
   $effect(() => {
-    const wanted = id;
     void moved;
-    get<Detail>(`cards/${wanted}`).then(
+    get<Detail>(`cards/${id}`).then(
       (answer) => {
-        if (wanted === id) {
-          card = answer;
-          failure = '';
-        }
+        card = answer;
+        failure = '';
       },
-      (error) => {
-        if (wanted === id) {
-          failure = explain(error);
-        }
-      },
+      (error) => (failure = explain(error)),
     );
   });
 </script>
 
 <button class="back" onclick={() => history.back()}><Icon name="ArrowRight" />Voltar</button>
-{#if !card || card.id !== id}
+{#if !card}
   {#if failure}
     <Empty title="Não deu para abrir o card" text={failure} />
   {:else}

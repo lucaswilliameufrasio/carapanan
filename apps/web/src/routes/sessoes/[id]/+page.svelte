@@ -35,7 +35,8 @@
   let stream = $state<HTMLElement>();
   let field = $state<HTMLTextAreaElement>();
 
-  const id = $derived(Number(page.params.id));
+  // The layout makes a new screen for each address, so this one never changes.
+  const id = Number(page.params.id);
   const draft = $derived(app.drafts[id] ?? '');
   const busy = $derived(talk?.state === 'working' || talk?.state === 'waiting');
   const name = $derived(app.agentName(talk?.agent));
@@ -47,14 +48,9 @@
   );
   const list = $derived(turns(talk?.entries ?? []));
 
-  $effect(() => {
-    const wanted = id;
-    talk = undefined;
-    problem = '';
-    panel = null;
-    following = true;
-    return follow(
-      wanted,
+  $effect(() =>
+    follow(
+      id,
       (news) => (talk = news),
       (state) => {
         connected = state;
@@ -63,8 +59,8 @@
           app.refresh();
         }
       },
-    );
-  });
+    ),
+  );
 
   const end = () => stream?.scrollTo(0, stream.scrollHeight);
 

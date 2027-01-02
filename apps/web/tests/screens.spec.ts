@@ -176,3 +176,16 @@ test('what is being filled in survives the refresh of the page', async ({ page }
   await page.waitForResponse('**/api/overview');
   await expect(folder).toHaveValue('/casa/outra');
 });
+
+test('a question about one card does not follow to another', async ({ page }) => {
+  await computer(page);
+  await page.goto('/cards/3');
+  await page.getByRole('button', { name: 'Busca geral' }).click();
+  await page.getByRole('searchbox').fill('entrega 2');
+  await page.getByRole('button', { name: '#2' }).click();
+  await page.getByRole('button', { name: 'Cancelar card' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'feat: entrega 3' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
+});

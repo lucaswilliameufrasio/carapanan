@@ -257,11 +257,24 @@ impl Store {
     }
 
     pub fn events_since(&self, since_ms: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
-        let mut statement = self.connection.prepare(
-            "SELECT task_id, at_ms, kind, detail FROM events WHERE at_ms >= ?1 ORDER BY id",
-        )?;
+        self.events("WHERE at_ms >= ?1 ORDER BY id", since_ms)
+    }
+
+    pub fn events_of(&self, task: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        self.events("WHERE task_id = ?1 ORDER BY id", task)
+    }
+
+    /// The newest first, without each check.
+    pub fn latest_events(&self, limit: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        self.events("WHERE kind <> 'check' ORDER BY id DESC LIMIT ?1", limit)
+    }
+
+    fn events(&self, which: &str, value: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT task_id, at_ms, kind, detail FROM events {which}"
+        ))?;
         let events = statement
-            .query_map([since_ms], |row| {
+            .query_map([value], |row| {
                 Ok(TaskEvent {
                     task_id: row.get(0)?,
                     at_ms: row.get(1)?,

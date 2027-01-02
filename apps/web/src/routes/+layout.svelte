@@ -196,7 +196,8 @@
     {#if app.status === 'loading'}
       <div class="panel pad" aria-busy="true"><div class="skeleton"></div></div>
     {:else}
-      {@render children()}
+      <!-- Another card or conversation is another screen: no dialog or answer crosses over. -->
+      {#key page.url.pathname}{@render children()}{/key}
     {/if}
   </main>
   <Panels />

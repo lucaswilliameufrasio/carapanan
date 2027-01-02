@@ -14,6 +14,8 @@ use std::{
 use tokio::sync::watch;
 
 const KEPT_REQUESTS: usize = 10;
+/// Past this, the oldest one that nobody watches and that has nothing to do is closed. It stays saved.
+const KEPT_ROOMS: usize = 20;
 const PUMP_EVERY: Duration = Duration::from_millis(40);
 /// An idle Claude Code still takes memory; the next message opens it again.
 const REST_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -155,6 +157,18 @@ impl Hub {
             changed: watch::Sender::new(0),
         });
         rooms.open.insert(room.id, Arc::clone(&room));
+        if rooms.open.len() > KEPT_ROOMS {
+            let idle = rooms
+                .open
+                .values()
+                .find(|other| other.id != room.id && other.forgotten());
+            if let Some(idle) = idle.map(|idle| idle.id)
+                && let Some(idle) = rooms.open.remove(&idle)
+            {
+                // Ending its process can take seconds.
+                thread::spawn(move || drop(idle));
+            }
+        }
         keep_moving(Arc::downgrade(&room));
         Ok(room)
     }
@@ -186,6 +200,15 @@ fn keep_moving(room: Weak<Room>) {
 impl Room {
     fn announce(&self) {
         self.changed.send_modify(|count| *count += 1);
+    }
+
+    fn forgotten(&self) -> bool {
+        let conversation = lock(&self.conversation);
+        let talk = &conversation.talk;
+        self.changed.receiver_count() == 0
+            && state(talk) == "ready"
+            && talk.queue.is_empty()
+            && !talk.proposing
     }
 
     pub(crate) fn watch(&self) -> watch::Receiver<u64> {
