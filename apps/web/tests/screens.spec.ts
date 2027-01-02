@@ -206,6 +206,26 @@ test('on a phone the page itself scrolls, and its bars stay in place', async ({ 
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
 });
 
+test('the message field stays whole with the phone on its side and the keyboard open', async ({
+  page,
+}) => {
+  await computer(page);
+  await page.goto('/sessoes/7');
+  const message = page.getByPlaceholder('Mensagem ou / para comandos');
+  await message.click();
+  await page.setViewportSize({ width: 844, height: 71 });
+  const field = page.locator('.composer');
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await page.mouse.move(300, 8);
+  for (const distance of [-400, 400, 400]) {
+    await page.mouse.wheel(0, distance);
+    await page.waitForTimeout(100);
+    await expect(field).toBeInViewport({ ratio: 1 });
+  }
+  await message.fill('Pode seguir');
+  await expect(page.getByRole('button', { name: 'Enviar' })).toBeInViewport({ ratio: 1 });
+});
+
 test('a conversation follows the screen when the browser reports an inexact zoom', async ({
   page,
 }) => {

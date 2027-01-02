@@ -3412,11 +3412,16 @@ article:focus-visible {
   overflow: auto;
   border: 0;
 }
+/* With the keyboard open on its side, a phone can leave only 70 pixels. The field stays whole and
+   the history takes what is left. */
 .tiny .stream {
-  flex: 1 0 48px;
+  flex: 1 1 0;
 }
 .tiny .composer {
   flex: none;
+  position: sticky;
+  bottom: 4px;
+  z-index: 2;
 }
 .tiny .jump {
   display: none;
