@@ -18,7 +18,8 @@ use axum::{
     routing::{get, post},
 };
 use carapana_coordinator::{
-    CoordinatorError, Device, Engine, Opening, Role, Task, TaskEvent, TaskState,
+    CoordinatorError, Device, Engine, Opening, Role, Stage, Task, TaskEvent, TaskState,
+    remove_role, role_document, save_role,
 };
 use futures_util::{Stream, stream};
 use serde::Deserialize;
@@ -124,7 +125,8 @@ pub(crate) fn router(hub: Arc<Hub>, access: Access, assets: PathBuf) -> Router {
         .route("/requests", post(request))
         .route("/requests/{id}/forget", post(forget))
         .route("/devices/link", post(link))
-        .route("/agents/{id}", get(agent))
+        .route("/agents/{id}", get(agent).post(save_agent))
+        .route("/agents/{id}/remove", post(remove_agent))
         .route("/devices/{id}/revoke", post(revoke))
         .route_layer(middleware::from_fn_with_state(server.clone(), paired));
     Router::new()
@@ -192,6 +194,9 @@ async fn missing() -> Failure {
 async fn screen(State(server): State<Server>, uri: Uri) -> Response {
     page::file(&server.assets, uri.path()).await
 }
+
+const CHANGED_ELSEWHERE: &str =
+    "Este agente mudou em outro lugar. Copie o que escreveu, feche e abra de novo.";
 
 #[derive(Deserialize)]
 struct Pairing {
@@ -526,8 +531,74 @@ async fn agent(State(server): State<Server>, Path(id): Path<String>) -> Answer {
             .find(|role| role.id == id)
             .ok_or(Failure::NotFound)?;
         let mut line = role_line(role);
-        line["instructions"] = json!(shown::clean(&role.instructions));
+        // As written, even what other screens would hide: saving must not change the rest of it.
+        line["instructions"] = json!(role.instructions);
+        // Sent back with a change, to tell whether someone else changed it meanwhile.
+        line["document"] = json!(role_document(&server.hub.home.agents(), &id)?);
         Ok(Json(line))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Edited {
+    name: String,
+    stage: String,
+    model: Option<String>,
+    instructions: String,
+    /// The document the person was looking at. None creates the agent.
+    seen: Option<String>,
+}
+
+async fn save_agent(
+    State(server): State<Server>,
+    Path(id): Path<String>,
+    Json(edited): Json<Edited>,
+) -> Answer {
+    blocking(move || {
+        let trimmed = |text: &str| text.trim().to_owned();
+        let role = Role {
+            id,
+            name: trimmed(&edited.name),
+            stage: Stage::parse(&edited.stage)
+                .ok_or_else(|| Failure::Refused("Escolha a etapa do agente.".into()))?,
+            model: edited
+                .model
+                .as_deref()
+                .map(trimmed)
+                .filter(|model| !model.is_empty()),
+            instructions: trimmed(&edited.instructions.replace("\r\n", "\n")),
+        };
+        let creating = edited.seen.is_none();
+        if save_role(&server.hub.home.agents(), &role, edited.seen.as_deref())? {
+            Ok(Json(json!({})))
+        } else if creating {
+            Err(Failure::Refused(
+                "Já existe um agente com este nome.".into(),
+            ))
+        } else {
+            Err(Failure::Refused(CHANGED_ELSEWHERE.into()))
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    seen: String,
+}
+
+async fn remove_agent(
+    State(server): State<Server>,
+    Path(id): Path<String>,
+    Json(Seen { seen }): Json<Seen>,
+) -> Answer {
+    blocking(move || {
+        if remove_role(&server.hub.home.agents(), &id, &seen)? {
+            Ok(Json(json!({})))
+        } else {
+            Err(Failure::Refused(CHANGED_ELSEWHERE.into()))
+        }
     })
     .await
 }

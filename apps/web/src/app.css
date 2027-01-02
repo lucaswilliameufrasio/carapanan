@@ -1453,6 +1453,14 @@ nav .active .num {
 .option svg {
   flex: none;
 }
+.recruit {
+  margin-top: 16px;
+}
+dialog textarea.document {
+  min-height: min(320px, 45dvh);
+  font-weight: 430;
+  line-height: 1.5;
+}
 dialog input,
 textarea {
   font-size: 16px;

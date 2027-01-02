@@ -24,7 +24,7 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Chat no terminal com o Claude Code (PD-71), testado com o programa real.
 - [x] Web e celular com dados reais e pareamento (PD-72), testados com o programa real.
 - [x] Chat com OpenCode (PD-73), testado com o programa real.
-- [ ] Editar agentes pela web.
+- [x] Editar agentes pela web (PD-74).
 - [ ] Escala de agentes por card.
 - [x] Abrir uma PR real.
 - [x] Primeiras tarefas no repositório do piloto.

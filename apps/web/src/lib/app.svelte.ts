@@ -16,6 +16,8 @@ export type Card = {
   updated_at_ms: number;
 };
 export type Agent = { id: string; name: string; stage: string; model: string | null };
+/** An agent with what its document says. */
+export type AgentDocument = Agent & { instructions: string; document: string };
 export type CardEvent = { card: number; at_ms: number; kind: string; detail: string };
 export type Device = { id: number; name: string; paired_at_ms: number; seen_at_ms: number };
 export type Asked = {

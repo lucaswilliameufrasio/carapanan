@@ -57,8 +57,10 @@ carapanan web pair --origin http://100.64.0.10:7979
   `carapanan web devices` e `carapanan web revoke ID`.
 - Com `tailscale serve`, acrescente `--origin https://seu-computador.ts.net` para usar HTTPS.
 - Sem conexão, a tela mantém o que já tinha e não envia nada depois por conta própria.
-- **Novo pedido** só aceita projeto que já tem um card, porque copia dele as checagens. Os agentes
-  e as configurações do Claude Code ainda se editam no computador.
+- **Novo pedido** só aceita projeto que já tem um card, porque copia dele as checagens. As
+  configurações do Claude Code ainda se editam no computador.
+- Em **Agentes**, crie, edite ou tire alguém do time. O documento de quem sai fica no computador como
+  `ID.removed`; para voltar, troque o final por `.md`.
 - As conversas abertas fecham com o servidor. Elas ficam salvas e reabrem de onde pararam.
 
 ## Converse no terminal

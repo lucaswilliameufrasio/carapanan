@@ -1758,3 +1758,16 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
 - A mensagem só sai depois que o OpenCode confirma o modo. Se ele recusar, a conversa fecha.
 - Trocar de modo durante uma resposta pode valer só para a próxima. A tela avisa.
 - Estas regras são do OpenCode, não uma sandbox: um comando permitido roda com o acesso do operador.
+
+## PD-74 — Editar agentes pela web
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador. Completa a PD-69, que já deixava editar os documentos à mão.
+
+- A página cria, edita e tira agentes. O que ela grava é o mesmo documento Markdown de antes.
+- Uma mudança que deixaria o time inválido não é gravada: falta de quem desenvolve, duas líderes ou
+  revisor da mesma família de quem escreve.
+- Quem salva envia o documento que estava vendo. Se ele mudou em outro lugar, nada é sobrescrito.
+- Tirar um agente não apaga o texto. O documento fica ao lado dos outros, como `ID.removed`.
+- Vale para os próximos cards e conversas. Nenhum campo muda permissões.

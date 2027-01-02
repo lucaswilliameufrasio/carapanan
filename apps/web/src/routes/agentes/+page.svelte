@@ -5,7 +5,8 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import { get } from '#lib/api.ts';
-  import { type Agent, app, type Card } from '#lib/app.svelte.ts';
+  import { type Agent, type AgentDocument, app, type Card } from '#lib/app.svelte.ts';
+  import AgentForm from '#lib/AgentForm.svelte';
   import Badge from '#lib/Badge.svelte';
   import Events from '#lib/Events.svelte';
   import Figure from '#lib/Figure.svelte';
@@ -16,6 +17,27 @@
   import { ago, folderName, STAGES } from '#lib/words.ts';
 
   let chosen = $state<Agent | null>(null);
+  /** The agent being edited, or `new`. */
+  let editing = $state<AgentDocument | 'new' | null>(null);
+  let changed = $state(false);
+  /** How many times closing was asked with something not saved. */
+  let leaving = $state(0);
+
+  function edit(agent: AgentDocument | 'new') {
+    app.message = '';
+    changed = false;
+    leaving = 0;
+    chosen = null;
+    editing = agent;
+  }
+
+  function leave() {
+    if (changed) {
+      leaving += 1;
+    } else {
+      editing = null;
+    }
+  }
 
   /** What the agent does now: a card of its stage, or a conversation. */
   function job(agent: Agent): {
@@ -114,6 +136,9 @@
     </article>
   {/each}
 </div>
+<button class="outline recruit" onclick={() => edit('new')}>
+  <Icon name="Plus" />Novo agente
+</button>
 <div class="row section">
   <h2>Atividade recente</h2>
   <a class="link button" href={resolve('/atividade')}><Icon name="ArrowRight" />Ver tudo</a>
@@ -134,7 +159,8 @@
         app.panel = 'session';
       }}
     />
-    {#await get<{ instructions: string }>(`agents/${agent.id}`) then document}
+    {#await get<AgentDocument>(`agents/${agent.id}`) then document}
+      <Option icon="Settings" label="Editar agente" onclick={() => edit(document)} />
       <details class="tool">
         <summary>
           <Icon name="File" /><span class="grow">Instruções · {agent.id}.md</span><Icon
@@ -146,5 +172,30 @@
     {:catch}
       <p class="error">Não consegui ler o documento deste agente.</p>
     {/await}
+  </Modal>
+{/if}
+
+{#if editing}
+  <Modal title={editing === 'new' ? 'Novo agente' : `Editar ${editing.name}`} close={leave}>
+    {#if leaving && changed}
+      {#key leaving}
+        <div
+          class="block"
+          role="alert"
+          {@attach (notice) => notice.scrollIntoView({ block: 'center' })}
+        >
+          O que você escreveu ainda não foi salvo.
+          <div class="actions">
+            <button class="primary" onclick={() => (leaving = 0)}>Continuar editando</button>
+            <button class="outline" onclick={() => (editing = null)}>Descartar</button>
+          </div>
+        </div>
+      {/key}
+    {/if}
+    <AgentForm
+      agent={editing === 'new' ? null : editing}
+      done={() => (editing = null)}
+      bind:changed
+    />
   </Modal>
 {/if}

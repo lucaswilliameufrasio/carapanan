@@ -71,6 +71,21 @@ export const STAGES: Record<string, string> = {
   test: 'Testes',
 };
 
+/** The stages an agent can have: one writes the code, and at most one leads. */
+export function agentStages(team: { id: string; stage: string }[], id?: string): string[] {
+  if (team.some((one) => one.id === id && one.stage === 'build')) {
+    return ['build'];
+  }
+  const led = team.some((one) => one.id !== id && one.stage === 'lead');
+  return Object.keys(STAGES).filter((stage) => stage !== 'build' && !(led && stage === 'lead'));
+}
+
+/** The file name of a new agent, such as `vaga-lume` for Vaga-lume. */
+export const agentId = (name: string) =>
+  plain(name)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
 const TOOLS: Record<string, string> = {
   Read: 'Ler',
   Write: 'Criar',

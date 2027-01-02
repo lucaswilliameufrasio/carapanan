@@ -3,7 +3,7 @@ import type { Card } from './app.svelte.ts';
 import { blocks, inline } from './markdown.ts';
 import { shortcuts } from './shortcuts.ts';
 import { bars } from './summary.ts';
-import { check, modelGroups } from './words.ts';
+import { agentId, agentStages, check, modelGroups } from './words.ts';
 
 describe('markdown', () => {
   it('keeps what an agent writes as text, never as a page', () => {
@@ -55,6 +55,24 @@ describe('modelGroups', () => {
       ['A', [{ name: 'Um' }, { name: 'Dois / x' }]],
       ['', [{ name: 'Opus' }]],
     ]);
+  });
+});
+
+describe('agents', () => {
+  it('names the document after the agent', () => {
+    expect(agentId(' Dona Zuzu (2) ')).toBe('dona-zuzu-2');
+    expect(agentId('Muriçoca')).toBe('muricoca');
+    expect(agentId('!')).toBe('');
+  });
+
+  it('offers only the stages that keep the team whole', () => {
+    const team = [
+      { id: 'a', stage: 'build' },
+      { id: 'b', stage: 'lead' },
+    ];
+    expect(agentStages(team, 'a')).toEqual(['build']);
+    expect(agentStages(team, 'b')).toContain('lead');
+    expect(agentStages(team)).toEqual(['intake', 'review', 'test']);
   });
 });
 

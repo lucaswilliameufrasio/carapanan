@@ -29,7 +29,9 @@ pub use conversation::{
 pub use intake::{Intake, ask};
 pub use opencode::OpenCodeChat;
 pub use report::summary_markdown;
-pub use role::{Role, Stage, load_roles, restore_default_roles};
+pub use role::{
+    Role, Stage, load_roles, remove_role, restore_default_roles, role_document, save_role,
+};
 pub use runner::{Coordinator, Limits, Step};
 pub use store::{Chat, Device, NewTask, Store, Task, TaskEvent, TaskState};
 
