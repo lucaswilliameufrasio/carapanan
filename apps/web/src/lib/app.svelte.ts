@@ -17,6 +17,18 @@ export type Card = {
   live_at_ms: number | null;
   updated_at_ms: number;
 };
+/** The tracker issue a card came from. */
+export type IssueOrigin = {
+  key: string;
+  tracker: string;
+  /** None before the delivery. */
+  comment: {
+    text: string;
+    sent_at_ms: number | null;
+    /** It left and nobody knows if it arrived. */
+    unknown: boolean;
+  } | null;
+};
 /** A text about what was delivered. */
 export type News = {
   /** When it was written. */
@@ -81,6 +93,8 @@ export type Overview = {
   events: CardEvent[];
   devices: Device[];
   device: number;
+  /** What the connected work tracker is called. */
+  tracker: string | null;
 };
 export type Wanted = {
   workspace?: string;
@@ -104,6 +118,7 @@ const EMPTY: Overview = {
   events: [],
   devices: [],
   device: 0,
+  tracker: null,
 };
 
 function remembered(key: string): string | null {
@@ -128,7 +143,9 @@ class App {
   status = $state<'loading' | 'ready' | 'offline' | 'unpaired'>('loading');
   /** Folder of the project the operator is looking at, or every one. */
   project = $state('');
-  panel = $state<'more' | 'search' | 'notices' | 'projects' | 'session' | 'request' | null>(null);
+  panel = $state<
+    'more' | 'search' | 'notices' | 'projects' | 'session' | 'request' | 'tracker' | null
+  >(null);
   /** The agent a new conversation starts with. */
   sessionAgent = $state<string | null>(null);
   /** A folder whose instructions and hooks the operator has not judged yet. */

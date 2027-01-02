@@ -416,6 +416,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "carapana-tracker"
+version = "0.0.0"
+dependencies = [
+ "oauth2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "carapana-ui-prototype"
 version = "0.0.0"
 dependencies = [
@@ -439,6 +448,7 @@ dependencies = [
  "axum",
  "carapana-coordinator",
  "carapana-storage",
+ "carapana-tracker",
  "futures-util",
  "serde",
  "serde_json",
@@ -458,6 +468,7 @@ dependencies = [
  "carapana-protocol",
  "carapana-sandbox",
  "carapana-storage",
+ "carapana-tracker",
  "carapana-web",
  "clap",
  "crossterm",

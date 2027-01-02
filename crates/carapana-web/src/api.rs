@@ -4,7 +4,7 @@ use crate::{
     access::{self, Access},
     evidence,
     hub::{Hub, Order, Room},
-    page, shown,
+    page, shown, tracker,
 };
 use axum::{
     Extension, Json, Router,
@@ -44,14 +44,14 @@ const DEVICE_SEEN_MS: i64 = 60 * 1000;
 const RECENT_EVENTS: i64 = 80;
 
 #[derive(Clone)]
-struct Server {
-    hub: Arc<Hub>,
+pub(crate) struct Server {
+    pub(crate) hub: Arc<Hub>,
     access: Access,
     assets: PathBuf,
 }
 
 #[derive(Debug)]
-enum Failure {
+pub(crate) enum Failure {
     /// The browser is not paired, or no longer.
     Unpaired,
     NotFound,
@@ -90,10 +90,10 @@ impl IntoResponse for Failure {
     }
 }
 
-type Answer = Result<Json<Value>, Failure>;
+pub(crate) type Answer = Result<Json<Value>, Failure>;
 
 /// Run work that reads the disk or starts a process outside the threads that serve requests.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
     spawn_blocking(work).await.unwrap_or(Err(Failure::Internal))
@@ -125,6 +125,10 @@ pub(crate) fn router(hub: Arc<Hub>, access: Access, assets: PathBuf) -> Router {
         .route("/cards/{id}/retry", post(retry))
         .route("/cards/{id}/{decision}", post(decide))
         .route("/cards/{id}/live", post(live))
+        .route("/cards/{id}/comment", post(tracker::comment))
+        .route("/tracker/projects", get(tracker::projects))
+        .route("/tracker/issues", get(tracker::issues))
+        .route("/tracker/cards", post(tracker::propose))
         .route("/news", post(write_news))
         .route("/news/{id}", get(news))
         .route("/requests", post(request))
@@ -280,6 +284,7 @@ async fn overview(State(server): State<Server>, Extension(device): Extension<Dev
                 .iter()
                 .map(event_line)
                 .collect::<Vec<_>>(),
+            "tracker": tracker::name(&hub.home.data),
             "devices": store.devices()?,
             "device": device.id,
         })))
@@ -510,6 +515,7 @@ async fn card(State(server): State<Server>, Path(id): Path<i64>) -> Answer {
         card["plan"] = json!(read("plan.md"));
         card["report"] = json!(read("report.md"));
         card["feedback"] = json!(read("feedback.md"));
+        card["issue"] = tracker::issue_line(hub, &store, &task)?;
         card["files"] = json!(evidence::list(&evidence, task.attempts));
         Ok(Json(card))
     })
@@ -798,7 +804,7 @@ async fn retry(
     .await
 }
 
-fn refuse_credential(text: &str) -> Result<(), Failure> {
+pub(crate) fn refuse_credential(text: &str) -> Result<(), Failure> {
     if text.trim().is_empty() {
         return Err(Failure::Refused("Escreva o que você precisa.".into()));
     }

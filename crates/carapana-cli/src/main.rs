@@ -21,6 +21,8 @@ const MAX_SMOKE_RESPONSE_BYTES: usize = 1024;
 #[cfg(unix)]
 mod chat;
 #[cfg(unix)]
+mod tracker;
+#[cfg(unix)]
 mod tui;
 #[cfg(unix)]
 mod web;
@@ -245,6 +247,10 @@ enum Commands {
     #[cfg(unix)]
     #[command(subcommand)]
     Web(web::WebCommands),
+    /// Connect the work tracker whose issues become cards.
+    #[cfg(unix)]
+    #[command(subcommand)]
+    Tracker(tracker::TrackerCommands),
     /// Open the terminal client for session management, inspection, and gated recovery actions.
     Tui,
     /// Sign in to ChatGPT and use its eligible plan without configuring an API key.
@@ -357,6 +363,7 @@ fn run_client(
         Commands::Tui => return tui::run(path),
         Commands::Chat(_) => unreachable!("chat is handled before IPC dispatch"),
         Commands::Web(_) => unreachable!("web is handled before IPC dispatch"),
+        Commands::Tracker(_) => unreachable!("tracker is handled before IPC dispatch"),
         Commands::Work(_) => unreachable!("work commands are handled before IPC dispatch"),
         Commands::ChatGpt(_) => unreachable!("ChatGPT commands are handled before IPC dispatch"),
         Commands::SandboxProbe => unreachable!("sandbox probe is handled before IPC dispatch"),
@@ -2102,6 +2109,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Commands::Tui => tui::run(&socket_path()?),
         Commands::Chat(args) => chat::run(args),
         Commands::Web(command) => web::run(command),
+        Commands::Tracker(command) => tracker::run(command),
         Commands::Work(command) => work::run(command),
         Commands::ChatGpt(command) => run_chatgpt(command, &mut io::stdout().lock()),
         command => run_client(command, &socket_path()?, &mut io::stdout().lock()),

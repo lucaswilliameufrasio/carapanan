@@ -131,6 +131,7 @@ export const EVENTS: Record<string, { text: string; stage: string | null }> = {
   delivered: { text: 'entregou', stage: null },
   live: { text: 'marcou como no ar', stage: null },
   not_live: { text: 'tirou do ar', stage: null },
+  commented: { text: 'comentou no tracker', stage: null },
   cancelled: { text: 'cancelou', stage: null },
 };
 

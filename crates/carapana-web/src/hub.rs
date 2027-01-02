@@ -28,6 +28,7 @@ pub(crate) struct Hub {
     rooms: Mutex<Rooms>,
     requests: Mutex<Vec<Asked>>,
     writing: Mutex<Writing>,
+    commenting: Mutex<()>,
 }
 
 /// The agent that tells the news: at work, or why the last text did not come out.
@@ -98,11 +99,17 @@ impl Hub {
             }),
             requests: Mutex::default(),
             writing: Mutex::default(),
+            commenting: Mutex::default(),
         }))
     }
 
     pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
         lock(&self.store)
+    }
+
+    /// Held while a comment is sent, so two browsers never disagree about what happened to it.
+    pub(crate) fn commenting(&self) -> MutexGuard<'_, ()> {
+        lock(&self.commenting)
     }
 
     pub(crate) fn requests(&self) -> Vec<Asked> {

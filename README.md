@@ -155,6 +155,19 @@ sem web, outra busca na web sem ver o projeto, e uma terceira, sem ferramentas, 
 carapanan work research --repo ~/projetos/loja "salvar o carrinho para depois"
 ```
 
+As tarefas também podem vir do seu tracker, por MCP com OAuth. Registre um cliente para o Carapanã no
+servidor de login do tracker, com o retorno `http://127.0.0.1:19877/callback`, e conecte uma vez no
+computador. O segredo é pedido sem aparecer na tela:
+
+```sh
+carapanan tracker connect https://tracker.example/mcp --name Tracker --client-id ID
+carapanan tracker status
+```
+
+Na página, **Novo pedido** passa a oferecer a busca de tarefas. A escolhida vira um card proposto.
+Depois da entrega, o card sugere um comentário para a tarefa: você lê, muda e publica. Testado com um
+tracker simulado; o real ainda não.
+
 O Zumbido escreve um resumo para o time, um changelog técnico ou as novidades para clientes. Nada é
 enviado a ninguém. Os clientes só ouvem sobre o que você marcou como no ar:
 

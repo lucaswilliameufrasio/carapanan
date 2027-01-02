@@ -28,8 +28,8 @@ pub use conversation::{
     Action, Conversation, Entry, EntryKind, Home, LiveChat, Opening, Queued, Quota, Talk,
     ToolState, propose_cards,
 };
-pub use intake::{Intake, ask};
-pub use news::{Audience, News, news_cards, saved_news, write_news};
+pub use intake::{Intake, ask, import_issue};
+pub use news::{Audience, News, comment_draft, news_cards, saved_news, write_news};
 pub use opencode::OpenCodeChat;
 pub use report::summary_markdown;
 pub use research::research;
@@ -37,7 +37,7 @@ pub use role::{
     Role, Stage, load_roles, remove_role, restore_default_roles, role_document, save_role,
 };
 pub use runner::{Coordinator, Limits, Step};
-pub use store::{Chat, Device, NewTask, Store, Task, TaskEvent, TaskState};
+pub use store::{Chat, Device, Issue, IssueComment, NewTask, Store, Task, TaskEvent, TaskState};
 
 use std::{fmt, io};
 

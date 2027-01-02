@@ -1,4 +1,4 @@
-use crate::{CoordinatorError, chat::Engine};
+use crate::{CoordinatorError, agent::random_session, chat::Engine};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -55,6 +55,27 @@ impl TaskState {
     }
 }
 
+/// The issue a task came from, in a tracker that can receive a comment about the delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    /// Address of the tracker, so a comment never goes to another one.
+    pub tracker: String,
+    pub project: String,
+    pub number: i64,
+    /// What people call it, such as `APP-12`.
+    pub key: String,
+}
+
+/// A comment the operator approved for the issue of a task. One for each task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueComment {
+    /// The tracker accepts the same key only once.
+    pub key: String,
+    pub body: String,
+    /// None when it left and nobody knows if it arrived.
+    pub sent_at_ms: Option<i64>,
+}
+
 /// What the operator agrees to before any agent runs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NewTask {
@@ -81,6 +102,9 @@ pub struct NewTask {
     /// Commands that receive a file with everything about to be published and must succeed.
     #[serde(default)]
     pub publish_checks: Vec<String>,
+    /// Never copied to another task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Issue>,
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +217,12 @@ impl Store {
                  seen_at_ms INTEGER NOT NULL
              ) STRICT;
              CREATE TABLE IF NOT EXISTS trusted_workspaces (path TEXT PRIMARY KEY) STRICT;
+             CREATE TABLE IF NOT EXISTS issue_comments (
+                 task_id INTEGER PRIMARY KEY REFERENCES tasks (id),
+                 key TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 sent_at_ms INTEGER
+             ) STRICT;
              CREATE INDEX IF NOT EXISTS events_by_time ON events (at_ms);",
         )?;
         let known: bool = connection.query_row(
@@ -541,6 +571,73 @@ impl Store {
             self.record(id, kind, "said by the operator", now_ms)?;
         }
         Ok(changes)
+    }
+
+    pub fn issue_comment(&self, id: i64) -> Result<Option<IssueComment>, CoordinatorError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT key, body, sent_at_ms FROM issue_comments WHERE task_id = ?1",
+                [id],
+                |row| {
+                    Ok(IssueComment {
+                        key: row.get(0)?,
+                        body: row.get(1)?,
+                        sent_at_ms: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Keep the comment before it leaves, so an uncertain answer is repeated with the same key and
+    /// text.
+    pub fn begin_comment(&mut self, id: i64, body: &str) -> Result<IssueComment, CoordinatorError> {
+        let task = self.get(id)?;
+        if task.state != TaskState::Delivered || task.spec.issue.is_none() {
+            return Err(CoordinatorError::refused(
+                "only a delivered task that came from a tracker can have a comment",
+            ));
+        }
+        self.connection.execute(
+            "INSERT INTO issue_comments (task_id, key, body) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO NOTHING",
+            params![id, random_session()?, body],
+        )?;
+        let comment = self
+            .issue_comment(id)?
+            .ok_or_else(|| CoordinatorError::refused("the comment was not kept"))?;
+        if comment.sent_at_ms.is_some() || comment.body != body {
+            return Err(CoordinatorError::refused(
+                "this task already has a comment with another text or already sent",
+            ));
+        }
+        Ok(comment)
+    }
+
+    pub fn comment_sent(
+        &mut self,
+        id: i64,
+        issue: &str,
+        now_ms: i64,
+    ) -> Result<(), CoordinatorError> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "UPDATE issue_comments SET sent_at_ms = ?2 WHERE task_id = ?1",
+            params![id, now_ms],
+        )?;
+        insert_event(&transaction, id, now_ms, "commented", issue)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Nothing was written in the tracker, so the operator can change the text.
+    pub fn comment_refused(&mut self, id: i64) -> Result<(), CoordinatorError> {
+        self.connection.execute(
+            "DELETE FROM issue_comments WHERE task_id = ?1 AND sent_at_ms IS NULL",
+            [id],
+        )?;
+        Ok(())
     }
 
     pub fn record(

@@ -179,6 +179,7 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
                     .collect::<Result<_, _>>()?,
                 publish: add.pull_request,
                 publish_checks: add.publish_checks,
+                issue: None,
             };
             let id = open()?.add(&spec, now_ms()?)?;
             println!("Task {id} proposed. Approve it with `carapanan work approve {id}`.");

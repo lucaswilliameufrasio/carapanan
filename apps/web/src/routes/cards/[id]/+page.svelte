@@ -1,13 +1,14 @@
 <script lang="ts">
   import { page } from '$app/state';
   import { Failure, get, post } from '#lib/api.ts';
-  import { app, type Card, type CardEvent, explain } from '#lib/app.svelte.ts';
+  import { app, type Card, type CardEvent, explain, type IssueOrigin } from '#lib/app.svelte.ts';
   import Badge from '#lib/Badge.svelte';
   import Decision from '#lib/Decision.svelte';
   import Diff from '#lib/Diff.svelte';
   import Empty from '#lib/Empty.svelte';
   import Figure from '#lib/Figure.svelte';
   import Icon from '#lib/Icon.svelte';
+  import IssueComment from '#lib/IssueComment.svelte';
   import Markdown from '#lib/Markdown.svelte';
   import Modal from '#lib/Modal.svelte';
   import { CARD_STATES, check, folderName, STAGES } from '#lib/words.ts';
@@ -21,6 +22,7 @@
     plan: string | null;
     report: string | null;
     feedback: string | null;
+    issue: IssueOrigin | null;
     files: File[];
   };
   const TABS = ['Pedido e plano', 'Checagens', 'Diff e revisão', 'Provas'];
@@ -125,6 +127,10 @@
   // The list is refreshed all the time; the details only when the card moved or is moving.
   $effect(() => {
     void moved;
+    load();
+  });
+
+  function load() {
     get<Detail>(`cards/${id}`).then(
       (answer) => {
         card = answer;
@@ -132,7 +138,7 @@
       },
       (error) => (failure = explain(error)),
     );
-  });
+  }
 </script>
 
 <button class="back" onclick={() => history.back()}><Icon name="ArrowRight" />Voltar</button>
@@ -305,11 +311,13 @@
     </div>
     <div class="stack" bind:this={side}>
       {#if WAITING.includes(card.state)}<Decision {card} full />{/if}
+      {#if card.issue}<IssueComment card={id} issue={card.issue} changed={load} />{/if}
       <div class="panel pad">
         <Figure agent={owner?.id} shape="land" />
         <br />
         <h3 aria-level="2">{owner?.name ?? 'Equipe'}</h3>
         <p>{CARD_STATES[card.state][0]} · {folderName(card.project)} #{card.id}</p>
+        {#if card.issue}<p>Veio de {card.issue.key}, no {card.issue.tracker}</p>{/if}
         {#if line?.live_at_ms}
           <p>No ar desde {new Date(line.live_at_ms).toLocaleDateString('pt-BR')}</p>
         {/if}

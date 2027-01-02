@@ -19,6 +19,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Shared by every task in the text, so a whole year still fits in one prompt.
 const MATERIAL_BYTES: usize = 200_000;
 const TASK_BYTES: usize = 4_000;
+const COMMENT_BYTES: usize = 2000;
 
 /// Who the text is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,10 +162,7 @@ fn material(evidence: &Path, cards: &[Task], audience: Audience) -> (String, Vec
         .map(|task| {
             let report = fs::read_to_string(evidence.join(format!("task-{}/report.md", task.id)))
                 .unwrap_or_default();
-            let (change, rest) = report
-                .split_once("## O que mudou\n")
-                .and_then(|(_, rest)| rest.split_once("\n## Evidências\n"))
-                .unwrap_or_default();
+            let (change, rest) = change_and_proof(&report);
             let mut text = format!(
                 "Requested:\n{}\n\nChanged:\n{}\n",
                 start(&task.spec.request, share / 3),
@@ -189,6 +187,40 @@ fn material(evidence: &Path, cards: &[Task], audience: Audience) -> (String, Vec
         })
         .collect();
     (text, withheld)
+}
+
+/// What the agent said it changed, and the evidence after it, in a saved report.
+fn change_and_proof(report: &str) -> (&str, &str) {
+    report
+        .split_once("## O que mudou\n")
+        .and_then(|(_, rest)| rest.split_once("\n## Evidências\n"))
+        .unwrap_or_default()
+}
+
+/// A first text about a delivery for the issue it came from. The operator reads and changes it.
+pub fn comment_draft(data: &Path, task: &Task) -> String {
+    let path = data.join(format!("coordinator-evidence/task-{}/report.md", task.id));
+    let report = fs::read_to_string(path).unwrap_or_default();
+    let (change, _) = change_and_proof(&report);
+    // The agent starts with a short answer; the details come under its own titles.
+    let summary = change
+        .lines()
+        .skip_while(|line| line.trim().is_empty() || line.starts_with('#'))
+        .take_while(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut text = format!("Entregue: {}", task.spec.title);
+    for part in [
+        start(&summary, COMMENT_BYTES).to_owned(),
+        task.pull_request
+            .as_ref()
+            .map_or_else(String::new, |link| format!("PR: {link}")),
+    ] {
+        if !part.is_empty() {
+            text.push_str(&format!("\n\n{part}"));
+        }
+    }
+    text
 }
 
 /// The first `limit` bytes, without cutting a letter in half.
@@ -254,6 +286,7 @@ mod tests {
                 readable: vec![],
                 publish: false,
                 publish_checks: vec![],
+                issue: None,
             };
             let id = store.add(&spec, 1).unwrap();
             let from = [TaskState::Proposed];
@@ -309,6 +342,7 @@ mod tests {
                 readable: vec![],
                 publish: false,
                 publish_checks: vec![],
+                issue: None,
             },
             state: TaskState::Delivered,
             attempts: 1,
