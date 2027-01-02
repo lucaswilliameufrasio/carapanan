@@ -39,6 +39,9 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - Hooks, configurações e MCPs do repositório não são carregados pelo executor.
 - A documentação do Claude Code avisa que a sandbox de Bash não é uma fronteira de segurança.
   Usar só em repositório confiável.
+- O Claude Code cria arquivos vazios (`.bashrc`, `.mcp.json`) no projeto enquanto usa a sandbox. Com
+  SIGTERM ele os apaga e salva a sessão em menos de um segundo; com SIGKILL eles ficam. Por isso a
+  interrupção pede antes de matar, e a tarefa interrompida continua a mesma sessão.
 
 ## Evidências e validação
 

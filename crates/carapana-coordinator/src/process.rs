@@ -12,6 +12,8 @@ use std::{
 
 const MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(50);
+/// Time to leave alone after a polite request, so an agent saves its session and cleans up.
+const GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ending {
@@ -78,6 +80,13 @@ pub(crate) fn run(
         }
         thread::sleep(POLL);
     };
+    if !matches!(ending, Ending::Exited(_)) {
+        let _ = rustix::process::kill_process(group, rustix::process::Signal::TERM);
+        let asked = Instant::now();
+        while child.try_wait()?.is_none() && asked.elapsed() < GRACE {
+            thread::sleep(POLL);
+        }
+    }
     // The group can outlive its leader; a missing group is the expected case.
     let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     child.wait()?;
@@ -178,4 +187,32 @@ pub(crate) fn isolated(
         .args(["--setenv", "LANG", "C.UTF-8", "--setenv", "CI", "true"])
         .args(["--", "sh", "-c", script]);
     Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_that_takes_too_long_may_clean_up_before_it_ends() {
+        let directory = std::env::temp_dir().join(format!("carapana-end-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (stdout, stderr) = (directory.join("out"), directory.join("err"));
+        let ending = run(
+            Command::new("sh").args([
+                "-c",
+                "trap 'echo cleaned; exit 0' TERM; echo started; while :; do sleep 0.05; done",
+            ]),
+            None,
+            &stdout,
+            &stderr,
+            Duration::from_millis(500),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let output = std::fs::read_to_string(&stdout).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(ending, Ending::TimedOut);
+        assert_eq!(output, "started\ncleaned\n");
+    }
 }

@@ -1,11 +1,17 @@
 use crate::{
     CoordinatorError,
+    chat::session_file,
     process::{self, Ending},
     role::Role,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 
 /// Credentials that would silently replace the operator's plan with metered billing.
 const BILLED_CREDENTIALS: [&str; 7] = [
@@ -25,7 +31,11 @@ pub enum ExecutorOutcome {
         summary: String,
     },
     /// The agent could not work: sign-in, quota, timeout. Retrying now would not help.
-    Unavailable(String),
+    Unavailable {
+        reason: String,
+        /// What it had already done continues from here, if it started at all.
+        session: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,9 +187,22 @@ impl ClaudeExecutor {
         if let Some(model) = &role.model {
             command.args(["--model", model]);
         }
-        if let Some(session) = session {
-            command.args(["--resume", session]);
-        }
+        // Named before it starts, because a run that is cut short answers nothing. A run that never
+        // started left no file, and resuming it would fail forever.
+        let resumed = session.filter(|session| {
+            claude_home().is_some_and(|home| session_file(&home, session).is_some())
+        });
+        let session = match resumed {
+            Some(session) => {
+                command.args(["--resume", session]);
+                session.to_owned()
+            }
+            None => {
+                let session = random_session()?;
+                command.args(["--session-id", &session]);
+                session
+            }
+        };
         match access {
             Access::Read => {
                 command.args(["--tools", "Read,Grep,Glob"]);
@@ -207,7 +230,11 @@ impl ClaudeExecutor {
             self.timeout,
             stop,
         )?;
-        Ok(read_claude_result(ending, &std::fs::read(&stdout)?))
+        Ok(read_claude_result(
+            ending,
+            &std::fs::read(&stdout)?,
+            session,
+        ))
     }
 
     pub(crate) fn propose(
@@ -218,7 +245,7 @@ impl ClaudeExecutor {
         evidence: &Path,
         stop: &AtomicBool,
     ) -> Result<Proposal, CoordinatorError> {
-        if let ExecutorOutcome::Unavailable(reason) =
+        if let ExecutorOutcome::Unavailable { reason, .. } =
             self.execute(role, prompt, None, source, Access::Propose, evidence, stop)?
         {
             return Err(CoordinatorError::refused(reason));
@@ -242,7 +269,7 @@ impl ClaudeExecutor {
         let outcome = self.execute(role, &prompt, None, worktree, access, evidence, stop)?;
         Ok(match outcome {
             ExecutorOutcome::Finished { summary, .. } => read_verdict(&summary, &marker),
-            ExecutorOutcome::Unavailable(reason) => Verdict::Unavailable(reason),
+            ExecutorOutcome::Unavailable { reason, .. } => Verdict::Unavailable(reason),
         })
     }
 }
@@ -291,7 +318,7 @@ fn read_proposal(output: &[u8]) -> Result<Proposal, CoordinatorError> {
     Ok(proposal)
 }
 
-fn read_claude_result(ending: Ending, output: &[u8]) -> ExecutorOutcome {
+fn read_claude_result(ending: Ending, output: &[u8], session: String) -> ExecutorOutcome {
     let result: Value = serde_json::from_slice(output).unwrap_or(Value::Null);
     let text = result["result"].as_str().unwrap_or_default().to_owned();
     match result["session_id"].as_str() {
@@ -306,7 +333,10 @@ fn read_claude_result(ending: Ending, output: &[u8]) -> ExecutorOutcome {
                 summary: text,
             }
         }
-        _ => ExecutorOutcome::Unavailable(format!("{}: {}", ending.describe(), first_line(&text))),
+        _ => ExecutorOutcome::Unavailable {
+            reason: format!("{}: {}", ending.describe(), first_line(&text)),
+            session: Some(session),
+        },
     }
 }
 
@@ -446,10 +476,35 @@ fn with_verdict(prompt: &str) -> Result<(String, String), CoordinatorError> {
 }
 
 fn random_marker() -> Result<String, CoordinatorError> {
+    Ok(hex(&random_bytes::<12>()?))
+}
+
+/// A random UUID, the only form Claude Code accepts.
+fn random_session() -> Result<String, CoordinatorError> {
+    let mut bytes = random_bytes::<16>()?;
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    Ok([0..4, 4..6, 6..8, 8..10, 10..16]
+        .map(|part| hex(&bytes[part]))
+        .join("-"))
+}
+
+fn random_bytes<const SIZE: usize>() -> Result<[u8; SIZE], CoordinatorError> {
     use std::io::Read;
-    let mut bytes = [0_u8; 12];
+    let mut bytes = [0_u8; SIZE];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Where Claude Code keeps its settings and sessions.
+pub(crate) fn claude_home() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
 }
 
 fn read_verdict(text: &str, marker: &str) -> Verdict {
@@ -494,21 +549,21 @@ mod tests {
     fn an_api_error_reported_as_success_is_not_a_finished_run() {
         let limit = br#"{"subtype":"success","is_error":true,"session_id":"s","result":"limit"}"#;
         assert!(matches!(
-            read_claude_result(Ending::Exited(0), limit),
-            ExecutorOutcome::Unavailable(reason) if reason.contains("limit")
+            read_claude_result(Ending::Exited(0), limit, "s".into()),
+            ExecutorOutcome::Unavailable { reason, .. } if reason.contains("limit")
         ));
         let good = br#"{"subtype":"success","is_error":false,"session_id":"s","result":"ok"}"#;
         assert!(matches!(
-            read_claude_result(Ending::Exited(0), good),
+            read_claude_result(Ending::Exited(0), good, "s".into()),
             ExecutorOutcome::Finished { .. }
         ));
         assert!(matches!(
-            read_claude_result(Ending::TimedOut, good),
-            ExecutorOutcome::Unavailable(_)
+            read_claude_result(Ending::TimedOut, b"", "s".into()),
+            ExecutorOutcome::Unavailable { session: Some(session), .. } if session == "s"
         ));
         assert!(matches!(
-            read_claude_result(Ending::Exited(0), b"not json"),
-            ExecutorOutcome::Unavailable(_)
+            read_claude_result(Ending::Exited(0), b"not json", "s".into()),
+            ExecutorOutcome::Unavailable { .. }
         ));
     }
 

@@ -315,7 +315,8 @@ fn run_tasks(options: RunTasks, data: &std::path::Path) -> Result<(), Box<dyn Er
     let agents = ExternalAgents {
         claude: ClaudeExecutor {
             program: "claude".into(),
-            timeout: Duration::from_secs(60 * 60),
+            // A large task plus the checks of a large repository.
+            timeout: Duration::from_secs(3 * 60 * 60),
             allowed_domains: options.allowed_domains,
         },
         reviewer: OpenCodeReviewer {
