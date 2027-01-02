@@ -401,6 +401,58 @@ async fn a_card_is_decided_once_and_hides_what_it_should() {
 }
 
 #[tokio::test]
+async fn an_agent_is_edited_by_who_saw_its_latest_document() {
+    let site = site("agents");
+    let cookie = site.paired().await;
+    let path = "/api/agents/mutuca";
+    let agent = read(site.get(&cookie, path).await).await;
+    let change = json!({
+        "name": "Mutuca", "stage": "build", "model": " opus ",
+        "instructions": "Faça.\r\nConfira.", "seen": agent["document"],
+    });
+    let (unpaired, _) = site.post("", path, change.clone()).await;
+    assert_eq!(unpaired, StatusCode::UNAUTHORIZED);
+    let (first, _) = site.post(&cookie, path, change.clone()).await;
+    let (second, _) = site.post(&cookie, path, change).await;
+    assert_eq!(
+        (first, second),
+        (StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY)
+    );
+    let agent = read(site.get(&cookie, path).await).await;
+    assert_eq!(
+        (&agent["model"], &agent["instructions"]),
+        (&json!("opus"), &json!("Faça.\nConfira."))
+    );
+    // Without who writes the code there is no team.
+    let (alone, _) = site
+        .post(
+            &cookie,
+            "/api/agents/mutuca/remove",
+            json!({ "seen": agent["document"] }),
+        )
+        .await;
+    assert_eq!(alone, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let path = "/api/agents/vaga-lume";
+    let new =
+        json!({ "name": "Vaga-lume", "stage": "test", "model": "", "instructions": "Ilumine." });
+    let (created, _) = site.post(&cookie, path, new.clone()).await;
+    let (twice, _) = site.post(&cookie, path, new).await;
+    assert_eq!(
+        (created, twice),
+        (StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY)
+    );
+    let agent = read(site.get(&cookie, path).await).await;
+    let seen = json!({ "seen": agent["document"] });
+    let (removed, _) = site.post(&cookie, &format!("{path}/remove"), seen).await;
+    assert_eq!(removed, StatusCode::OK);
+    assert_eq!(
+        site.get(&cookie, path).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn evidence_is_only_what_a_browser_cannot_run_and_never_leaves_the_card() {
     let site = site("evidence");
     let cookie = site.paired().await;

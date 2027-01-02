@@ -179,6 +179,56 @@ test('what is being filled in survives the refresh of the page', async ({ page }
   await expect(folder).toHaveValue('/casa/outra');
 });
 
+test('an agent is edited, and closing by accident keeps what was typed', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/agentes');
+  await page.getByRole('article', { name: 'Dona Zuzu' }).click();
+  await page.getByRole('button', { name: 'Editar agente' }).click();
+  await expect(page.getByRole('button', { name: 'Salvar' })).toBeDisabled();
+  const text = page.getByLabel('Instruções');
+  await expect(text).toHaveValue('Faça bem.');
+  await text.fill('Faça melhor.');
+  await page.setViewportSize({ width: 667, height: 320 });
+  await text.scrollIntoViewIfNeeded();
+  await page.keyboard.press('Escape');
+  await text.scrollIntoViewIfNeeded();
+  await page.getByRole('button', { name: 'Fechar' }).click();
+  const stay = page.getByRole('button', { name: 'Continuar editando' });
+  await expect(stay).toBeInViewport({ ratio: 1 });
+  await stay.click();
+  await expect(text).toHaveValue('Faça melhor.');
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(fake.sent).toEqual([
+    {
+      path: 'agents/dona-zuzu',
+      body: {
+        name: 'Dona Zuzu',
+        stage: 'intake',
+        model: '',
+        instructions: 'Faça melhor.',
+        seen: 'visto',
+      },
+    },
+  ]);
+});
+
+test('a new reviewer needs a model from another family', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/agentes');
+  await page.getByRole('button', { name: 'Novo agente' }).click();
+  await page.getByLabel('Nome').fill('Vaga-lume');
+  await page.getByLabel('Instruções').fill('Ilumine.');
+  await page.getByLabel('Etapa').selectOption('review');
+  await page.getByLabel('Modelo').fill('x/claude-y');
+  const create = page.getByRole('button', { name: 'Criar agente' });
+  await expect(create).toBeDisabled();
+  await page.getByLabel('Modelo').fill('x/y');
+  await create.click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(fake.sent[0]).toMatchObject({ path: 'agents/vaga-lume', body: { seen: null } });
+});
+
 test('a question about one card does not follow to another', async ({ page }) => {
   await computer(page);
   await page.goto('/cards/3');

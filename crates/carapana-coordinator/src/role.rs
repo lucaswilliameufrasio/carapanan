@@ -2,8 +2,12 @@ use crate::CoordinatorError;
 use std::{
     fs,
     io::{ErrorKind, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
+
+/// One change at a time, so two screens cannot both replace the same document.
+static EDITING: Mutex<()> = Mutex::new(());
 
 const DEFAULTS: [(&str, &str); 6] = [
     ("dona-zuzu.md", include_str!("../agents/dona-zuzu.md")),
@@ -37,6 +41,18 @@ impl Stage {
             Self::Review => "review",
             Self::Test => "test",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Intake,
+            Self::Lead,
+            Self::Build,
+            Self::Review,
+            Self::Test,
+        ]
+        .into_iter()
+        .find(|stage| stage.as_str() == name)
     }
 }
 
@@ -82,6 +98,11 @@ pub fn load_roles(directory: &Path) -> Result<Vec<Role>, CoordinatorError> {
         })?);
     }
     roles.sort_by(|left, right| (left.stage, &left.id).cmp(&(right.stage, &right.id)));
+    check_team(directory, &roles)?;
+    Ok(roles)
+}
+
+fn check_team(directory: &Path, roles: &[Role]) -> Result<(), CoordinatorError> {
     let count = |stage| roles.iter().filter(|role| role.stage == stage).count();
     if count(Stage::Build) != 1 {
         return Err(CoordinatorError::refused(format!(
@@ -96,7 +117,100 @@ pub fn load_roles(directory: &Path) -> Result<Vec<Role>, CoordinatorError> {
             directory.display()
         )));
     }
-    Ok(roles)
+    Ok(())
+}
+
+/// The document as it is on disk. None when there is no such agent.
+pub fn role_document(directory: &Path, id: &str) -> Result<Option<String>, CoordinatorError> {
+    if !valid_id(id) {
+        return Ok(None);
+    }
+    match fs::read_to_string(document_path(directory, id)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Write an agent. `seen` is the document the operator was looking at, None for a new agent.
+/// False, and nothing written, when it is no longer what is on disk.
+pub fn save_role(
+    directory: &Path,
+    role: &Role,
+    seen: Option<&str>,
+) -> Result<bool, CoordinatorError> {
+    let text = role.document();
+    // What is read back must be what was asked: a line break in the name could add another field.
+    if parse(&role.id, &text).map_err(CoordinatorError::refused)? != *role {
+        return Err(CoordinatorError::refused(
+            "the name and the model must fit in one line, without spaces around them",
+        ));
+    }
+    let _editing = EDITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut roles = load_roles(directory)?;
+    if role_document(directory, &role.id)?.as_deref() != seen {
+        return Ok(false);
+    }
+    roles.retain(|other| other.id != role.id);
+    roles.push(role.clone());
+    check_team(directory, &roles)?;
+    let path = document_path(directory, &role.id);
+    // The document may be a link to where the operator keeps it.
+    let path = fs::canonicalize(&path).unwrap_or(path);
+    let partial = path.with_extension("partial");
+    fs::write(&partial, text)?;
+    fs::rename(&partial, &path)?;
+    Ok(true)
+}
+
+/// Take an agent out of the team. Its document stays beside the others, as `ID.removed`.
+pub fn remove_role(directory: &Path, id: &str, seen: &str) -> Result<bool, CoordinatorError> {
+    let _editing = EDITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut roles = load_roles(directory)?;
+    if role_document(directory, id)?.as_deref() != Some(seen) {
+        return Ok(false);
+    }
+    roles.retain(|role| role.id != id);
+    check_team(directory, &roles)?;
+    let path = document_path(directory, id);
+    let removed = path.with_extension("removed");
+    if removed.exists() {
+        // An earlier agent with the same name keeps its text too.
+        let older = (1..)
+            .map(|number| path.with_extension(format!("removed.{number}")))
+            .find(|older| !older.exists());
+        if let Some(older) = older {
+            fs::rename(&removed, older)?;
+        }
+    }
+    fs::rename(&path, removed)?;
+    Ok(true)
+}
+
+fn document_path(directory: &Path, id: &str) -> PathBuf {
+    directory.join(format!("{id}.md"))
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+impl Role {
+    fn document(&self) -> String {
+        let model = self
+            .model
+            .as_ref()
+            .map_or_else(String::new, |model| format!("model: {model}\n"));
+        format!(
+            "---\nname: {}\nstage: {}\n{model}---\n\n{}\n",
+            self.name,
+            self.stage.as_str(),
+            self.instructions
+        )
+    }
 }
 
 /// Write the default agents that are missing and leave every existing document as it is.
@@ -117,11 +231,7 @@ pub fn restore_default_roles(directory: &Path) -> Result<(), CoordinatorError> {
 }
 
 fn parse(id: &str, text: &str) -> Result<Role, String> {
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    {
+    if !valid_id(id) {
         return Err("use only a-z, 0-9 and - in the file name".into());
     }
     let text = text.replace("\r\n", "\n");
@@ -142,14 +252,10 @@ fn parse(id: &str, text: &str) -> Result<Role, String> {
             "name" => name = Some(value),
             "model" => model = Some(value),
             "stage" => {
-                stage = Some(match value.as_str() {
-                    "intake" => Stage::Intake,
-                    "lead" => Stage::Lead,
-                    "build" => Stage::Build,
-                    "review" => Stage::Review,
-                    "test" => Stage::Test,
-                    _ => return Err("`stage` must be intake, lead, build, review or test".into()),
-                });
+                stage = Some(
+                    Stage::parse(&value)
+                        .ok_or("`stage` must be intake, lead, build, review or test")?,
+                );
             }
             // A typo would otherwise be ignored in silence.
             other => return Err(format!("unknown key `{other}`")),
@@ -207,5 +313,92 @@ mod tests {
         ] {
             assert!(parse(id, text).is_err(), "{text}");
         }
+    }
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
+        let path = std::env::temp_dir().join(format!("carapana-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        load_roles(&path).unwrap();
+        Folder(path)
+    }
+
+    fn tester(id: &str) -> Role {
+        Role {
+            id: id.into(),
+            name: "Mosquiteiro".into(),
+            stage: Stage::Test,
+            model: None,
+            instructions: "Confira a segurança.\n\n---\n\nFim.".into(),
+        }
+    }
+
+    #[test]
+    fn an_old_screen_cannot_undo_a_newer_document() {
+        let folder = folder("roles-stale");
+        let directory = &folder.0;
+        let mut role = tester("mosquiteiro");
+        assert!(save_role(directory, &role, None).unwrap());
+        assert!(load_roles(directory).unwrap().contains(&role));
+        // Creating over an existing agent is also refused.
+        assert!(!save_role(directory, &role, None).unwrap());
+        let seen = role_document(directory, "mosquiteiro").unwrap().unwrap();
+        role.model = Some("sonnet".into());
+        assert!(save_role(directory, &role, Some(&seen)).unwrap());
+        assert!(!save_role(directory, &tester("mosquiteiro"), Some(&seen)).unwrap());
+        assert!(!remove_role(directory, "mosquiteiro", &seen).unwrap());
+        let now = role_document(directory, "mosquiteiro").unwrap().unwrap();
+        assert!(remove_role(directory, "mosquiteiro", &now).unwrap());
+        let kept = fs::read_to_string(directory.join("mosquiteiro.removed")).unwrap();
+        assert_eq!(kept, now);
+        // The same name again does not take the place of the first text.
+        assert!(save_role(directory, &tester("mosquiteiro"), None).unwrap());
+        assert!(remove_role(directory, "mosquiteiro", &seen).unwrap());
+        let first = fs::read_to_string(directory.join("mosquiteiro.removed.1")).unwrap();
+        assert_eq!(first, now);
+        assert_eq!(load_roles(directory).unwrap().len(), DEFAULTS.len());
+    }
+
+    #[test]
+    fn a_change_that_breaks_the_team_writes_nothing() {
+        let folder = folder("roles-broken");
+        let directory = &folder.0;
+        let before = load_roles(directory).unwrap();
+        for change in [
+            Role {
+                stage: Stage::Build,
+                ..tester("outro")
+            },
+            Role {
+                stage: Stage::Lead,
+                ..tester("outro")
+            },
+            Role {
+                stage: Stage::Review,
+                ..tester("outro")
+            },
+            Role {
+                name: "A\nstage: build".into(),
+                ..tester("outro")
+            },
+            Role {
+                instructions: " ".into(),
+                ..tester("outro")
+            },
+            tester("../fora"),
+        ] {
+            assert!(save_role(directory, &change, None).is_err(), "{change:?}");
+        }
+        let builder = role_document(directory, "mutuca").unwrap().unwrap();
+        assert!(remove_role(directory, "mutuca", &builder).is_err());
+        assert_eq!(load_roles(directory).unwrap(), before);
+        assert!(role_document(directory, "../outro").unwrap().is_none());
     }
 }

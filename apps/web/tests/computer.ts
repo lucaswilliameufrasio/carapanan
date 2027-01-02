@@ -151,6 +151,12 @@ export async function computer(page: Page): Promise<Computer> {
         },
       });
     }
+    const agent = (fake.overview.agents as { id: string }[]).find(
+      (one) => path === `agents/${one.id}`,
+    );
+    if (agent) {
+      return route.fulfill({ json: { ...agent, instructions: 'Faça bem.', document: 'visto' } });
+    }
     return route.fulfill({ json: path === 'overview' ? fake.overview : { text: '' } });
   });
   return fake;

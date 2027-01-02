@@ -607,7 +607,12 @@ impl Home {
     }
 
     pub fn roles(&self) -> Result<Vec<Role>, CoordinatorError> {
-        load_roles(&self.data.join("agents"))
+        load_roles(&self.agents())
+    }
+
+    /// Where the documents of the agents are.
+    pub fn agents(&self) -> PathBuf {
+        self.data.join("agents")
     }
 
     pub fn executor(&self) -> ClaudeExecutor {
@@ -909,7 +914,7 @@ impl Conversation {
     fn set_agent(&mut self, agent: Option<String>) -> Result<(), CoordinatorError> {
         self.options.instructions_file = agent
             .as_ref()
-            .map(|id| self.home.data.join("agents").join(format!("{id}.md")));
+            .map(|id| self.home.agents().join(format!("{id}.md")));
         self.options.instructions = match &agent {
             Some(id) => Some(
                 self.home
