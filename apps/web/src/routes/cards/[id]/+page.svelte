@@ -36,6 +36,12 @@
   let cancelling = $state(false);
   const id = $derived(Number(page.params.id));
   const line = $derived(app.data.cards.find((one) => one.id === id));
+  /** Changes when the card does, and at every refresh while an agent has it. */
+  const moved = $derived(
+    line?.state === 'running' || line?.state === 'publishing'
+      ? app.data
+      : `${line?.state} ${line?.updated_at_ms}`,
+  );
   const owner = $derived(card && app.owner(card));
   const files = $derived(card?.files ?? []);
   const pictures = $derived(
@@ -45,8 +51,11 @@
     files.filter((file) => file.group === 'artifact' && file.kind === 'video'),
   );
   const texts = $derived(files.filter((file) => file.kind === 'text'));
-  const diff = $derived(files.find((file) => file.name === 'changes.diff'));
-  const review = $derived(files.find((file) => file.name === `${app.ofStage('review')?.id}.md`));
+  /** Only the paths, so reading the card again does not read the same files again. */
+  const diff = $derived(files.find((file) => file.name === 'changes.diff')?.path);
+  const review = $derived(
+    files.find((file) => file.name === `${app.ofStage('review')?.id}.md`)?.path,
+  );
   /** The checks of the last attempt, which starts with the lead. */
   const checks = $derived.by(() => {
     const events = card?.events ?? [];
@@ -73,11 +82,11 @@
     ] as const;
   });
 
-  const address = (file: File) =>
-    `/api/cards/${id}/files/${file.path.split('/').map(encodeURIComponent).join('/')}`;
+  const address = (path: string) =>
+    `/api/cards/${id}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
-  async function read(file: File): Promise<string> {
-    const response = await fetch(address(file));
+  async function read(path: string): Promise<string> {
+    const response = await fetch(address(path));
     if (!response.ok) {
       throw new Failure(
         response.status === 413 ? 'refused' : 'not_found',
@@ -89,17 +98,16 @@
 
   async function show(file: File) {
     try {
-      reading = { name: file.name, text: await read(file) };
+      reading = { name: file.name, text: await read(file.path) };
     } catch (error) {
       app.message = explain(error);
     }
   }
 
-  // The list is refreshed all the time; the details only when the card moved.
+  // The list is refreshed all the time; the details only when the card moved or is moving.
   $effect(() => {
     const wanted = id;
-    void line?.updated_at_ms;
-    void line?.state;
+    void moved;
     get<Detail>(`cards/${wanted}`).then(
       (answer) => {
         if (wanted === id) {
@@ -234,7 +242,7 @@
           <div class="panel pad">
             <h3 aria-level="2">{file.name}</h3>
             <!-- svelte-ignore a11y_media_has_caption -->
-            <video src={address(file)} controls playsinline preload="metadata"></video>
+            <video src={address(file.path)} controls playsinline preload="metadata"></video>
           </div>
         {/each}
         {#if pictures.length}
@@ -243,8 +251,8 @@
             <div class="gallery">
               {#each allPictures ? pictures : pictures.slice(0, FEW) as file (file.path)}
                 <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-                <a href={address(file)} target="_blank">
-                  <img src={address(file)} alt="" loading="lazy" />{file.name}
+                <a href={address(file.path)} target="_blank">
+                  <img src={address(file.path)} alt="" loading="lazy" />{file.name}
                 </a>
               {/each}
             </div>

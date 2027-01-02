@@ -164,3 +164,15 @@ test('without the computer the last state stays, and a revoked device sees nothi
   await expect(page.getByRole('heading', { name: 'Parear este aparelho' })).toBeVisible();
   await expect(page.getByText('feat: entrega 1')).toBeHidden();
 });
+
+test('what is being filled in survives the refresh of the page', async ({ page }) => {
+  await computer(page);
+  await page.goto('/sessoes');
+  await page.getByRole('button', { name: 'Nova sessão' }).click();
+  await page.getByRole('combobox', { name: /^Projeto/ }).selectOption('');
+  const folder = page.getByLabel('Pasta no computador');
+  await folder.fill('/casa/outra');
+  await page.waitForResponse('**/api/overview');
+  await page.waitForResponse('**/api/overview');
+  await expect(folder).toHaveValue('/casa/outra');
+});

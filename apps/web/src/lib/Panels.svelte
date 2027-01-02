@@ -1,5 +1,6 @@
 <script lang="ts">
   /* eslint-disable svelte/no-navigation-without-resolve -- every address here goes through resolve */
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { post } from './api.ts';
@@ -35,13 +36,17 @@
   );
 
   $effect(() => {
-    if (app.panel === 'session' || app.panel === 'request') {
-      const list = app.panel === 'session' ? projects : withCards;
-      folder = list.includes(app.project) ? app.project : (list[0] ?? '');
-      agent = app.sessionAgent ?? '';
-      app.message = '';
-    }
-    wanted = '';
+    const panel = app.panel;
+    // Only when a panel opens: a refresh must not undo what the person chose in it.
+    untrack(() => {
+      wanted = '';
+      if (panel === 'session' || panel === 'request') {
+        const list = panel === 'session' ? projects : withCards;
+        folder = list.includes(app.project) ? app.project : (list[0] ?? '');
+        agent = app.sessionAgent ?? '';
+        app.message = '';
+      }
+    });
   });
 
   const close = () => (app.panel = null);
