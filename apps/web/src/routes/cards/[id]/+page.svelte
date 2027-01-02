@@ -162,23 +162,23 @@
     <div class="stack">
       {#if tab === 0}
         <div class="panel pad">
-          <h3>Pedido</h3>
+          <h3 aria-level="2">Pedido</h3>
           <Markdown text={card.request} />
         </div>
         {#if card.feedback}
           <div class="panel pad">
-            <h3>Última orientação</h3>
+            <h3 aria-level="2">Última orientação</h3>
             <Markdown text={card.feedback} />
           </div>
         {/if}
         {#if card.plan}
           <div class="panel pad">
-            <h3>Plano · {app.ofStage('lead')?.name ?? 'Líder técnica'}</h3>
+            <h3 aria-level="2">Plano · {app.ofStage('lead')?.name ?? 'Líder técnica'}</h3>
             <Markdown text={card.plan} />
           </div>
         {/if}
         <div class="panel pad">
-          <h3>Etapas</h3>
+          <h3 aria-level="2">Etapas</h3>
           {#each steps as [stage, done] (stage)}
             <div class="line">
               <span class="grow">{app.ofStage(stage)?.name ?? 'Agente'} · {STAGES[stage]}</span>
@@ -190,7 +190,7 @@
         </div>
       {:else if tab === 1}
         <div class="panel pad">
-          <h3>Checagens</h3>
+          <h3 aria-level="2">Checagens</h3>
           {#each checks as { command, passed }, index (index)}
             <div class="line">
               <code class="grow">{command}</code>
@@ -212,7 +212,7 @@
             <div class="panel pad" aria-busy="true"><div class="skeleton"></div></div>
           {:then text}
             <div class="panel pad">
-              <h3>Diff</h3>
+              <h3 aria-level="2">Diff</h3>
               <Diff {text} />
             </div>
           {:catch error}
@@ -224,7 +224,7 @@
         {#if review}
           {#await read(review) then text}
             <div class="panel pad">
-              <h3>Revisão · {app.ofStage('review')?.name}</h3>
+              <h3 aria-level="2">Revisão · {app.ofStage('review')?.name}</h3>
               <Markdown {text} />
             </div>
           {/await}
@@ -232,14 +232,14 @@
       {:else if files.length || card.report}
         {#each videos as file (file.path)}
           <div class="panel pad">
-            <h3>{file.name}</h3>
+            <h3 aria-level="2">{file.name}</h3>
             <!-- svelte-ignore a11y_media_has_caption -->
             <video src={address(file)} controls playsinline preload="metadata"></video>
           </div>
         {/each}
         {#if pictures.length}
           <div class="panel pad">
-            <h3>Capturas · {pictures.length}</h3>
+            <h3 aria-level="2">Capturas · {pictures.length}</h3>
             <div class="gallery">
               {#each allPictures ? pictures : pictures.slice(0, FEW) as file (file.path)}
                 <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
@@ -255,7 +255,7 @@
         {/if}
         {#if texts.length}
           <div class="panel pad">
-            <h3>Arquivos e logs</h3>
+            <h3 aria-level="2">Arquivos e logs</h3>
             {#each texts as file (file.path)}
               <button class="option" onclick={() => show(file)}>
                 <Icon name="File" />{file.name}
@@ -265,7 +265,7 @@
         {/if}
         {#if card.report}
           <div class="panel pad">
-            <h3>Relatório</h3>
+            <h3 aria-level="2">Relatório</h3>
             <Markdown text={card.report} />
           </div>
         {/if}
@@ -278,7 +278,7 @@
       <div class="panel pad">
         <Figure agent={owner?.id} shape="land" />
         <br />
-        <h3>{owner?.name ?? 'Equipe'}</h3>
+        <h3 aria-level="2">{owner?.name ?? 'Equipe'}</h3>
         <p>{CARD_STATES[card.state][0]} · {folderName(card.project)} #{card.id}</p>
         {#if card.commit}<div class="branch">{card.commit.slice(0, 10)}</div>{/if}
         <div class="actions">

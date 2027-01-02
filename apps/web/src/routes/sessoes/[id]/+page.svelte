@@ -364,7 +364,7 @@
                 <div class="grow">
                   <b>{name}</b>
                   {#each turn.parts as part (part.index)}
-                    {#if part.type === 'answer'}<Markdown text={part.text} />
+                    {#if part.type === 'answer'}<Markdown text={part.text} level={2} />
                     {:else if part.type === 'tool'}<Tool tool={part} folder={talk.workspace} />
                     {:else}<p class="aside">{part.text}</p>{/if}
                   {/each}

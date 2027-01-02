@@ -62,7 +62,7 @@
   {#if !app.talks.length && !saved.length}
     <div class="empty">
       <Figure agent="dona-zuzu" big />
-      <h3>Nenhuma sessão</h3>
+      <h3 aria-level="2">Nenhuma sessão</h3>
       <p>Comece uma conversa em um projeto.</p>
     </div>
   {/if}

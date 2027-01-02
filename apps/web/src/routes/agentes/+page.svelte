@@ -98,7 +98,7 @@
       <button class="more" aria-label="Opções de {agent.name}"><Icon name="Ellipsis" /></button>
       <div class="info">
         <div class="row">
-          <h3>{agent.name}</h3>
+          <h3 aria-level="2">{agent.name}</h3>
           <Badge label={now.label} />
         </div>
         <div class="role">{STAGES[agent.stage] ?? agent.stage}</div>

@@ -8,7 +8,7 @@
 <div class="panel pad">
   <div class="empty">
     <Figure agent="antenor" big />
-    <h3>{title}</h3>
+    <h3 aria-level="2">{title}</h3>
     <p>{text}</p>
     {@render children?.()}
   </div>

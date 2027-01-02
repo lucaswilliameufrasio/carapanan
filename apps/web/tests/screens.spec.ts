@@ -33,6 +33,8 @@ test('every screen fits in every size', async ({ page }) => {
       await page.setViewportSize({ width, height });
       await expect(page.locator('h1')).toBeVisible();
       await fits(page, `${path} ${width}x${height}`);
+      // The last thing on the page can be reached, clear of the menu below it.
+      await page.locator('main :is(a, button, input)').last().click({ trial: true });
     }
   }
 });

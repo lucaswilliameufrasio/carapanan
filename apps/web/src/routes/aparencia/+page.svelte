@@ -10,7 +10,7 @@
 
 <div class="title"><h1>Aparência</h1></div>
 <div class="panel pad">
-  <h3>Tema</h3>
+  <h3 aria-level="2">Tema</h3>
   {#each themes as [theme, label] (theme)}
     <label class="line">
       <input

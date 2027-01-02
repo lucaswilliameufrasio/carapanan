@@ -48,7 +48,7 @@
     <Badge label={kind} />
   </div>
   <div>
-    {#if !full}<h3>{card.title}</h3>{/if}
+    {#if !full}<h3 aria-level="2">{card.title}</h3>{/if}
     <p>{text}</p>
   </div>
   <div class="actions">

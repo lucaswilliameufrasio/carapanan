@@ -62,7 +62,7 @@
           <Badge label={TALK_STATES.waiting} />
         </div>
         <div>
-          <h3>{talk.title ?? 'Conversa nova'}</h3>
+          <h3 aria-level="2">{talk.title ?? 'Conversa nova'}</h3>
           <p>O agente espera a sua permissão para continuar.</p>
         </div>
         <div class="actions">

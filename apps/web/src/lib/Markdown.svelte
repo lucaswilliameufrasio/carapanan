@@ -1,7 +1,8 @@
 <script lang="ts">
   import { blocks, type Inline } from './markdown.ts';
 
-  let { text }: { text: string } = $props();
+  /** `level` is where the text sits below the headings of the screen. */
+  let { text, level = 3 }: { text: string; level?: number } = $props();
   const parts = $derived(blocks(text));
 </script>
 
@@ -22,7 +23,7 @@
 <div class="prose">
   {#each parts as block, index (index)}
     {#if block.type === 'heading'}
-      <h4>{@render line(block.text)}</h4>
+      <h4 aria-level={level}>{@render line(block.text)}</h4>
     {:else if block.type === 'quote'}
       <blockquote>{@render line(block.text)}</blockquote>
     {:else if block.type === 'code'}
