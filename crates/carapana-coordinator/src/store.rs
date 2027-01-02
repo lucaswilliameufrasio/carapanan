@@ -1,0 +1,345 @@
+use crate::CoordinatorError;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::OpenOptions,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    /// Waiting for the operator to accept the task itself.
+    Proposed,
+    Ready,
+    Running,
+    /// Verified; the push or pull request has started and its outcome may be uncertain.
+    Publishing,
+    /// Verified with evidence. Merge is the operator's decision.
+    Verified,
+    NeedsOperator,
+    /// The operator closed the task as delivered.
+    Delivered,
+    Cancelled,
+}
+
+impl TaskState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proposed => "proposed",
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::Publishing => "publishing",
+            Self::Verified => "verified",
+            Self::NeedsOperator => "needs_operator",
+            Self::Delivered => "delivered",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Proposed,
+            Self::Ready,
+            Self::Running,
+            Self::Publishing,
+            Self::Verified,
+            Self::NeedsOperator,
+            Self::Delivered,
+            Self::Cancelled,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == value)
+    }
+}
+
+/// What the operator agrees to before any agent runs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NewTask {
+    /// Where the task came from, such as `local` or a tracker name.
+    pub source: String,
+    /// The key in that source. The coordinator keeps its own ID.
+    pub external_key: String,
+    pub title: String,
+    pub request: String,
+    pub repository: PathBuf,
+    /// Branch, tag or commit the work starts from.
+    pub base: String,
+    /// Commands that prepare the worktree. They run isolated, with network.
+    #[serde(default)]
+    pub setup: Vec<String>,
+    /// Commands that must succeed. They run isolated, without network.
+    pub checks: Vec<String>,
+    /// Extra paths the isolated commands may read.
+    #[serde(default)]
+    pub readable: Vec<PathBuf>,
+    /// Open a pull request after verification.
+    #[serde(default)]
+    pub publish: bool,
+    /// Commands that receive a file with everything about to be published and must succeed.
+    #[serde(default)]
+    pub publish_checks: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Task {
+    pub id: i64,
+    pub spec: NewTask,
+    pub state: TaskState,
+    pub attempts: u32,
+    pub agent_session: Option<String>,
+    pub branch: Option<String>,
+    pub worktree: Option<PathBuf>,
+    pub base_commit: Option<String>,
+    pub head_commit: Option<String>,
+    pub pull_request: Option<String>,
+    /// Why the operator is needed, when they are.
+    pub note: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskEvent {
+    pub task_id: i64,
+    pub at_ms: i64,
+    pub kind: String,
+    pub detail: String,
+}
+
+pub struct Store {
+    connection: Connection,
+}
+
+const COLUMNS: &str = "id, spec, state, attempts, agent_session, branch, worktree, base_commit, \
+                       head_commit, pull_request, note, updated_at_ms";
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, CoordinatorError> {
+        // Create the file first so SQLite never creates it with broader permissions.
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)?;
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS tasks (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 source TEXT NOT NULL,
+                 external_key TEXT NOT NULL,
+                 spec TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 agent_session TEXT,
+                 branch TEXT,
+                 worktree TEXT,
+                 base_commit TEXT,
+                 head_commit TEXT,
+                 pull_request TEXT,
+                 note TEXT,
+                 updated_at_ms INTEGER NOT NULL,
+                 UNIQUE (source, external_key)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 task_id INTEGER NOT NULL REFERENCES tasks (id),
+                 at_ms INTEGER NOT NULL,
+                 kind TEXT NOT NULL,
+                 detail TEXT NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS events_by_time ON events (at_ms);",
+        )?;
+        Ok(Self { connection })
+    }
+
+    pub fn add(&mut self, spec: &NewTask, now_ms: i64) -> Result<i64, CoordinatorError> {
+        for (name, value) in [
+            ("source", &spec.source),
+            ("key", &spec.external_key),
+            ("title", &spec.title),
+            ("request", &spec.request),
+            ("base", &spec.base),
+        ] {
+            if value.trim().is_empty() {
+                return Err(CoordinatorError::refused(format!("{name} cannot be empty")));
+            }
+        }
+        if spec.checks.is_empty() || spec.checks.iter().any(|check| check.trim().is_empty()) {
+            return Err(CoordinatorError::refused(
+                "a task needs at least one check; without it there is no evidence",
+            ));
+        }
+        let transaction = self.connection.transaction()?;
+        let inserted = transaction.execute(
+            "INSERT INTO tasks (source, external_key, spec, state, updated_at_ms)
+             VALUES (?1, ?2, ?3, 'proposed', ?4) ON CONFLICT DO NOTHING",
+            params![
+                spec.source,
+                spec.external_key,
+                serde_json::to_string(spec)?,
+                now_ms
+            ],
+        )?;
+        if inserted == 0 {
+            return Err(CoordinatorError::refused(format!(
+                "task {} from {} already exists",
+                spec.external_key, spec.source
+            )));
+        }
+        let id = transaction.last_insert_rowid();
+        insert_event(&transaction, id, now_ms, "proposed", &spec.title)?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    pub fn get(&self, id: i64) -> Result<Task, CoordinatorError> {
+        self.connection
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM tasks WHERE id = ?1"),
+                [id],
+                read_task,
+            )
+            .optional()?
+            .ok_or_else(|| CoordinatorError::refused(format!("task {id} does not exist")))
+    }
+
+    pub fn list(&self) -> Result<Vec<Task>, CoordinatorError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!("SELECT {COLUMNS} FROM tasks ORDER BY id"))?;
+        let tasks = statement
+            .query_map([], read_task)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tasks)
+    }
+
+    pub fn events_since(&self, since_ms: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        let mut statement = self.connection.prepare(
+            "SELECT task_id, at_ms, kind, detail FROM events WHERE at_ms >= ?1 ORDER BY id",
+        )?;
+        let events = statement
+            .query_map([since_ms], |row| {
+                Ok(TaskEvent {
+                    task_id: row.get(0)?,
+                    at_ms: row.get(1)?,
+                    kind: row.get(2)?,
+                    detail: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(events)
+    }
+
+    /// Move a task only if it is still in one of `from`, so two callers cannot both win.
+    pub fn transition(
+        &mut self,
+        id: i64,
+        from: &[TaskState],
+        to: TaskState,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<(), CoordinatorError> {
+        let transaction = self.connection.transaction()?;
+        let current: Option<String> = transaction
+            .query_row("SELECT state FROM tasks WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(current) = current else {
+            return Err(CoordinatorError::refused(format!(
+                "task {id} does not exist"
+            )));
+        };
+        if !from.iter().any(|state| state.as_str() == current) {
+            return Err(CoordinatorError::refused(format!(
+                "task {id} is {current}; it cannot become {}",
+                to.as_str()
+            )));
+        }
+        let note = (to == TaskState::NeedsOperator).then_some(detail);
+        transaction.execute(
+            "UPDATE tasks SET state = ?2, note = ?3, updated_at_ms = ?4 WHERE id = ?1",
+            params![id, to.as_str(), note, now_ms],
+        )?;
+        insert_event(&transaction, id, now_ms, to.as_str(), detail)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Persist the progress fields. The state changes only through `transition`.
+    pub fn save_progress(&mut self, task: &Task, now_ms: i64) -> Result<(), CoordinatorError> {
+        self.connection.execute(
+            "UPDATE tasks SET attempts = ?2, agent_session = ?3, branch = ?4, worktree = ?5,
+                 base_commit = ?6, head_commit = ?7, pull_request = ?8, updated_at_ms = ?9
+             WHERE id = ?1",
+            params![
+                task.id,
+                task.attempts,
+                task.agent_session,
+                task.branch,
+                task.worktree
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned()),
+                task.base_commit,
+                task.head_commit,
+                task.pull_request,
+                now_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn record(
+        &mut self,
+        id: i64,
+        kind: &str,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<(), CoordinatorError> {
+        insert_event(&self.connection, id, now_ms, kind, detail)
+    }
+}
+
+fn insert_event(
+    connection: &Connection,
+    id: i64,
+    now_ms: i64,
+    kind: &str,
+    detail: &str,
+) -> Result<(), CoordinatorError> {
+    connection.execute(
+        "INSERT INTO events (task_id, at_ms, kind, detail) VALUES (?1, ?2, ?3, ?4)",
+        params![id, now_ms, kind, detail],
+    )?;
+    Ok(())
+}
+
+fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {
+    let invalid = |index, message: String| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            message.into(),
+        )
+    };
+    let spec: String = row.get(1)?;
+    let state: String = row.get(2)?;
+    Ok(Task {
+        id: row.get(0)?,
+        spec: serde_json::from_str(&spec).map_err(|error| invalid(1, error.to_string()))?,
+        state: TaskState::parse(&state).ok_or_else(|| invalid(2, "unknown state".into()))?,
+        attempts: row.get(3)?,
+        agent_session: row.get(4)?,
+        branch: row.get(5)?,
+        worktree: row.get::<_, Option<String>>(6)?.map(PathBuf::from),
+        base_commit: row.get(7)?,
+        head_commit: row.get(8)?,
+        pull_request: row.get(9)?,
+        note: row.get(10)?,
+        updated_at_ms: row.get(11)?,
+    })
+}

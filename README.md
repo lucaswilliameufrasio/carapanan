@@ -12,7 +12,67 @@ Local-first, model-agnostic coding-agent harness, com implementação principal 
 em andamento. A CLI/TUI real Unix consulta o daemon; a CLI também cria sessões pausadas e
 persiste mensagens inertes na fila. Recovery só pode ser retomado com revalidação e
 confirmação explícita. O protótipo web/mobile continua isolado, com estado simulado: ainda
-não se conecta ao daemon. Não há provider real nem execução de tarefas/tools.
+não se conecta ao daemon. O agente próprio ainda não executa tarefas. O **coordenador**, em
+piloto no Linux, já entrega tarefas aprovadas ao Claude Code e guarda evidências.
+
+## Coordenador
+
+Entrega uma tarefa aprovada a um time de agentes, roda as checagens isoladas e guarda um relatório
+com as provas. O merge é seu.
+
+| Agente     | Papel                                                                     | Onde roda                                |
+| ---------- | ------------------------------------------------------------------------- | ---------------------------------------- |
+| Dona Zuzu  | Product owner. Transforma ideia em cards.                                 | Claude Code, só leitura                  |
+| Pernilongo | Suporte. Junta relatos, acha a causa e rascunha a resposta.               | Claude Code, só leitura                  |
+| Muriçoca   | Tech lead. Zumbe no ouvido até o card andar: planeja, confere e destrava. | Claude Code, só leitura                  |
+| Mutuca     | Executa. Não larga até resolver.                                          | Claude Code, em worktree própria         |
+| Maruim     | Revisa. Pequeno, passa por qualquer brecha.                               | Modelo de outra família, sem ferramentas |
+| Antenor    | Testa. Antena ligada, usa o programa e guarda provas.                     | Claude Code, em outra sessão             |
+
+Cada agente é um documento Markdown em uma pasta que `carapanan work agents` mostra. Edite o papel,
+apague o arquivo para tirar o agente ou crie outro:
+
+```md
+---
+name: Pium
+stage: test
+---
+
+Meça se a tela ficou mais lenta do que antes.
+```
+
+Dona Zuzu e Pernilongo só trabalham quando você chama. Eles propõem cards, e nada começa sem o seu ok:
+
+```sh
+carapanan work ask dona-zuzu --like 1 "quero saber o que fazer no dia"
+carapanan work ask pernilongo --like 1 --file relatos.md
+```
+
+`--like` copia o repositório e as checagens de uma tarefa que já existe.
+
+`stage` é `intake`, `lead`, `build`, `review` ou `test`. É preciso ter exatamente um `build` e no máximo um
+`lead`; os outros são opcionais, e todos precisam aprovar. `carapanan work agents --restore` traz de
+volta os padrões que faltam. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
+diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
+revisão ou teste.
+
+Precisa de Linux, `git`, `bwrap`, `claude` com login feito em `claude auth login` e `opencode`.
+
+```sh
+carapanan work add --repo ~/projetos/loja --key LOJA-12 --title "Corrigir total" \
+  --request pedido.md --check "make test"
+carapanan work approve 1
+carapanan work run --worktrees ~/worktrees --follow
+carapanan work list
+carapanan work report --days 7
+```
+
+- Uma checagem pode deixar vídeos, prints e medições em `$CARAPANA_EVIDENCE`.
+- `--setup` prepara a worktree com rede; `--check` roda sem rede. Os dois veem uma home vazia.
+- `--pull-request` envia a branch e abre a PR depois da verificação.
+- Falha volta ao mesmo agente até três vezes. Depois, ou se o login ou a cota acabar, ele para.
+- Mudança em configuração de agente ou de CI sempre espera você.
+- As aprovações vêm de comandos no terminal; elas não provam que foi uma pessoa.
 
 ## Experimentar
 
