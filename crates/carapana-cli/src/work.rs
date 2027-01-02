@@ -1,7 +1,7 @@
 use carapana_coordinator::{
     Audience, ClaudeExecutor, Coordinator, ExternalAgents, Home, Limits, NewTask, OpenCodeReviewer,
-    Step, Store, Task, TaskState, ask, load_roles, restore_default_roles, summary_markdown,
-    write_news,
+    Step, Store, Task, TaskState, ask, load_roles, research, restore_default_roles,
+    summary_markdown, write_news,
 };
 use carapana_storage::user_data_directory;
 use clap::{Args, Subcommand, ValueEnum};
@@ -47,6 +47,13 @@ pub(crate) enum WorkCommands {
     },
     /// Record that you merged a verified task.
     Delivered { id: i64 },
+    /// Ask an agent if an idea is worth building. It creates no task.
+    Research {
+        idea: String,
+        /// A repository that already has a task.
+        #[arg(long, value_name = "PATH")]
+        repo: PathBuf,
+    },
     /// Record that a delivered task is in production, so the news can tell customers.
     Live {
         id: i64,
@@ -313,6 +320,12 @@ pub(crate) fn run(command: WorkCommands) -> Result<(), Box<dyn Error>> {
                 now_ms()?,
             )?;
             println!("Task {id} delivered.");
+        }
+        WorkCommands::Research { idea, repo } => {
+            println!(
+                "{}",
+                research(&Home::new(data)?, &repo.canonicalize()?, &idea)?
+            );
         }
         WorkCommands::Live { id, undo } => {
             if !open()?.set_live(id, !undo, now_ms()?)? {

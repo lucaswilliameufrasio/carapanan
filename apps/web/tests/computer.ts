@@ -58,6 +58,7 @@ export async function computer(page: Page): Promise<Computer> {
       cards,
       agents: [
         { id: 'dona-zuzu', name: 'Dona Zuzu', stage: 'intake', model: null, when: null },
+        { id: 'pium', name: 'Pium', stage: 'research', model: null, when: null },
         { id: 'mutuca', name: 'Mutuca', stage: 'build', model: null, when: null },
         { id: 'zumbido', name: 'Zumbido', stage: 'announce', model: null, when: null },
       ],

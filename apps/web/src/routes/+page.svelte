@@ -1,18 +1,27 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import { post } from '#lib/api.ts';
-  import { app } from '#lib/app.svelte.ts';
+  import { app, type Asked } from '#lib/app.svelte.ts';
   import Badge from '#lib/Badge.svelte';
   import Decision from '#lib/Decision.svelte';
   import Empty from '#lib/Empty.svelte';
   import Events from '#lib/Events.svelte';
   import Figure from '#lib/Figure.svelte';
   import Icon from '#lib/Icon.svelte';
+  import Markdown from '#lib/Markdown.svelte';
   import { folderName, TALK_STATES } from '#lib/words.ts';
 
   const count = $derived(app.decisions.length + app.waitingTalks.length);
   const requests = $derived(app.data.requests.filter((asked) => app.here(asked.project)));
-  const intake = $derived(app.ofStage('intake'));
+
+  /** Hand a researched idea to who writes the cards. */
+  const toCards = (asked: Asked) =>
+    app.act(() =>
+      post('requests', {
+        project: asked.project,
+        text: `${asked.text}\n\n# Pesquisa já feita\n\n${asked.answer}`,
+      }),
+    );
 </script>
 
 <div class="title">
@@ -24,16 +33,18 @@
   </div>
 </div>
 
+{#if app.message && !app.panel}<p class="error" role="alert">{app.message}</p>{/if}
 {#each requests as asked (asked.id)}
+  {@const who = app.ofStage(asked.research ? 'research' : 'intake')}
   <div class="panel pad notice" role="status">
     <div class="row">
-      <Figure agent={intake?.id} />
+      <Figure agent={who?.id} />
       <div class="grow">
-        <b>{intake?.name ?? 'Agente'}</b>
+        <b>{who?.name ?? 'Agente'}</b>
         <div class="meta">{folderName(asked.project)} · {asked.text.slice(0, 140)}</div>
       </div>
       {#if asked.answer === null}
-        <Badge label={['Analisando', 2]} />
+        <Badge label={[asked.research ? 'Pesquisando' : 'Analisando', 2]} />
       {:else}
         <button
           aria-label="Dispensar"
@@ -43,7 +54,18 @@
         </button>
       {/if}
     </div>
-    {#if asked.answer !== null}
+    {#if asked.research && asked.answer !== null && !asked.failed}
+      <Markdown text={asked.answer} />
+      <div class="actions">
+        <button
+          class="primary"
+          disabled={requests.some((one) => one.answer === null)}
+          onclick={() => toCards(asked)}
+        >
+          Transformar em cards
+        </button>
+      </div>
+    {:else if asked.answer !== null}
       <p class={['aside', asked.failed && 'error']}>{asked.answer}</p>
     {/if}
   </div>

@@ -44,6 +44,8 @@ export type Asked = {
   id: number;
   project: string;
   text: string;
+  /** It asked if an idea is worth building, and not for cards. */
+  research: boolean;
   answer: string | null;
   failed: boolean;
 };

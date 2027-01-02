@@ -42,16 +42,7 @@ pub fn ask(
             role.name
         )));
     }
-    if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
-        return Err(CoordinatorError::refused(
-            "the message is empty or larger than 100 KiB",
-        ));
-    }
-    if carapana_storage::release_is_restricted(message.as_bytes()) {
-        return Err(CoordinatorError::refused(
-            "the message looks like it contains a credential; remove it first",
-        ));
-    }
+    check_message(message)?;
     claude.ready()?;
     let key = now_ms();
     let evidence = data
@@ -74,6 +65,20 @@ pub fn ask(
         &["worktree", "remove", "--force", source_text],
     )?;
     record(store, role, proposal?, like, key, evidence)
+}
+
+pub(crate) fn check_message(message: &str) -> Result<(), CoordinatorError> {
+    if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
+        return Err(CoordinatorError::refused(
+            "the message is empty or larger than 100 KiB",
+        ));
+    }
+    if carapana_storage::release_is_restricted(message.as_bytes()) {
+        return Err(CoordinatorError::refused(
+            "the message looks like it contains a credential; remove it first",
+        ));
+    }
+    Ok(())
 }
 
 fn record(

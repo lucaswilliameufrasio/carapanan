@@ -37,12 +37,14 @@ pub(crate) struct Writing {
     error: Option<String>,
 }
 
-/// A request an intake agent is turning into cards, or what came out of it.
+/// A request an agent is turning into cards or looking into, or what came out of it.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Asked {
     id: i64,
     project: PathBuf,
     text: String,
+    /// It asked if an idea is worth building, and not for cards.
+    research: bool,
     /// None while the agent works.
     answer: Option<String>,
     failed: bool,
@@ -107,8 +109,14 @@ impl Hub {
         lock(&self.requests).clone()
     }
 
-    /// Start an intake agent. One at a time: each one uses the operator's plan.
-    pub(crate) fn request(self: &Arc<Self>, id: i64, project: PathBuf, text: String) -> bool {
+    /// Start an intake or research agent. One at a time: each one uses the operator's plan.
+    pub(crate) fn request(
+        self: &Arc<Self>,
+        id: i64,
+        project: PathBuf,
+        text: String,
+        research: bool,
+    ) -> bool {
         let mut requests = lock(&self.requests);
         if requests.iter().any(|asked| asked.answer.is_none()) {
             return false;
@@ -120,13 +128,18 @@ impl Hub {
             id,
             project: project.clone(),
             text: shown::clean(&text),
+            research,
             answer: None,
             failed: false,
         });
         drop(requests);
         let hub = Arc::clone(self);
         thread::spawn(move || {
-            let result = carapana_coordinator::propose_cards(&hub.home, &project, &text);
+            let result = if research {
+                carapana_coordinator::research(&hub.home, &project, &text)
+            } else {
+                carapana_coordinator::propose_cards(&hub.home, &project, &text)
+            };
             if let Some(asked) = lock(&hub.requests).iter_mut().find(|asked| asked.id == id) {
                 asked.failed = result.is_err();
                 asked.answer = Some(shown::clean(&match result {

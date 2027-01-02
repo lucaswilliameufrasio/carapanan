@@ -12,6 +12,7 @@ mod news;
 mod opencode;
 mod process;
 mod report;
+mod research;
 mod role;
 mod runner;
 mod store;
@@ -31,6 +32,7 @@ pub use intake::{Intake, ask};
 pub use news::{Audience, News, news_cards, saved_news, write_news};
 pub use opencode::OpenCodeChat;
 pub use report::summary_markdown;
+pub use research::research;
 pub use role::{
     Role, Stage, load_roles, remove_role, restore_default_roles, role_document, save_role,
 };
