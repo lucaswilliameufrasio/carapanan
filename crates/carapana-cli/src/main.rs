@@ -238,7 +238,7 @@ enum Commands {
     #[cfg(unix)]
     #[command(subcommand)]
     Work(work::WorkCommands),
-    /// Talk to Claude Code, with your plan, in this folder.
+    /// Talk to Claude Code or OpenCode, with your own accounts, in this folder.
     #[cfg(unix)]
     Chat(chat::ChatArgs),
     /// Use the conversations and cards from a browser, on this computer or on a paired phone.

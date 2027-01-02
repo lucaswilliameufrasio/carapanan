@@ -3,7 +3,7 @@ import type { Card } from './app.svelte.ts';
 import { blocks, inline } from './markdown.ts';
 import { shortcuts } from './shortcuts.ts';
 import { bars } from './summary.ts';
-import { check } from './words.ts';
+import { check, modelGroups } from './words.ts';
 
 describe('markdown', () => {
   it('keeps what an agent writes as text, never as a page', () => {
@@ -36,7 +36,7 @@ describe('markdown', () => {
 describe('shortcuts', () => {
   const commands = [{ name: 'compact', description: 'Resume a conversa' }];
 
-  it('offers ours first and then those of Claude Code', () => {
+  it('offers ours first and then those of the agent', () => {
     const all = shortcuts('/', commands) ?? [];
     expect(all[0]?.own).toBe('mudancas');
     expect(all.at(-1)).toMatchObject({ name: 'compact', own: null });
@@ -45,6 +45,16 @@ describe('shortcuts', () => {
   it('closes when the message goes on', () => {
     expect(shortcuts('/compact agora', commands)).toBeNull();
     expect(shortcuts('olá', commands)).toBeNull();
+  });
+});
+
+describe('modelGroups', () => {
+  it('splits the provider from the model and leaves a plain name alone', () => {
+    const groups = modelGroups([{ name: 'A / Um' }, { name: 'Opus' }, { name: 'A / Dois / x' }]);
+    expect(groups).toEqual([
+      ['A', [{ name: 'Um' }, { name: 'Dois / x' }]],
+      ['', [{ name: 'Opus' }]],
+    ]);
   });
 });
 

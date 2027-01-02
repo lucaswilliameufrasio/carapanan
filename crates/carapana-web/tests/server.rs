@@ -83,6 +83,7 @@ fn site(name: &str) -> Site {
         data: folder.join("data"),
         claude: folder.join("claude"),
         program: program.to_str().unwrap().to_owned(),
+        opencode: "opencode-que-nao-existe".into(),
     };
     let options = Options {
         listen: "127.0.0.1:7979".parse().unwrap(),

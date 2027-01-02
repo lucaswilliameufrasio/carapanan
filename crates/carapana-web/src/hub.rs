@@ -17,7 +17,7 @@ const KEPT_REQUESTS: usize = 10;
 /// Past this, the oldest one that nobody watches and that has nothing to do is closed. It stays saved.
 const KEPT_ROOMS: usize = 20;
 const PUMP_EVERY: Duration = Duration::from_millis(40);
-/// An idle Claude Code still takes memory; the next message opens it again.
+/// An idle agent still takes memory; the next message opens it again.
 const REST_AFTER: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) struct Hub {
@@ -254,6 +254,7 @@ impl Room {
             "title": conversation.title.as_deref().map(shown::clean),
             "workspace": conversation.workspace(),
             "agent": conversation.agent,
+            "engine": talk.engine,
             "card": conversation.card,
             "state": state(talk),
             "queued": talk.queue.len(),
@@ -262,6 +263,7 @@ impl Room {
     }
 
     /// Everything that changed after `seen`, and the version to ask for next time.
+    /// The models and commands come only when they changed: OpenCode has hundreds.
     pub(crate) fn since(&self, seen: u64) -> (u64, Value) {
         let conversation = lock(&self.conversation);
         let talk = &conversation.talk;
@@ -273,12 +275,13 @@ impl Room {
                 entries.push(shown::entry(index, entry));
             }
         }
-        let value = json!({
+        let mut value = json!({
             "id": self.id,
             "session": conversation.session(),
             "title": conversation.title.as_deref().map(shown::clean),
             "workspace": conversation.workspace(),
             "agent": conversation.agent,
+            "engine": talk.engine,
             "card": conversation.card,
             "state": state(talk),
             "entries": entries,
@@ -289,11 +292,14 @@ impl Room {
             "model": talk.model,
             "effort": talk.effort,
             "efforts": talk.efforts(),
-            "models": talk.models,
-            "commands": talk.commands,
             "quota": talk.quota,
             "proposing": talk.proposing,
         });
+        if seen == 0 || talk.offered > seen {
+            latest = latest.max(talk.offered);
+            value["models"] = json!(talk.models);
+            value["commands"] = json!(talk.commands);
+        }
         (latest, value)
     }
 }

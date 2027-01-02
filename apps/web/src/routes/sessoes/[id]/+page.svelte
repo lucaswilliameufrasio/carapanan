@@ -17,7 +17,7 @@
   import type { Mode, Order, Talk } from '#lib/talk.ts';
   import Tool from '#lib/Tool.svelte';
   import { turns } from '#lib/turns.ts';
-  import { effortName, MODES, TALK_STATES, toolName } from '#lib/words.ts';
+  import { effortName, modelGroups, MODES, TALK_STATES, toolName } from '#lib/words.ts';
 
   type Panel = 'options' | 'context' | 'queue' | 'changes' | 'settings';
   const NEAR_END = 45;
@@ -39,7 +39,7 @@
   const id = Number(page.params.id);
   const draft = $derived(app.drafts[id] ?? '');
   const busy = $derived(talk?.state === 'working' || talk?.state === 'waiting');
-  const name = $derived(app.agentName(talk?.agent));
+  const name = $derived(app.agentName(talk?.agent, talk?.engine));
   const request = $derived(talk?.permissions[0]);
   const menu = $derived(shortcuts(draft, talk?.commands ?? []));
   /** The server forgets open conversations when it restarts; the saved ones remain. */
@@ -170,7 +170,7 @@
       write('');
       OWN[command.own]();
     } else {
-      // Claude Code's commands often take something after the name.
+      // The agent's own commands often take something after the name.
       write(`/${command.name} `);
       field?.focus();
     }
@@ -259,8 +259,18 @@
     onchange={(event) => ask({ type: 'model', model: event.currentTarget.value })}
   >
     <option value="" disabled>{current.model || 'Modelo'}</option>
-    {#each current.models as model (model.value)}
-      <option value={model.value}>{model.name}</option>
+    {#each modelGroups(current.models) as [provider, models] (provider)}
+      {#if provider}
+        <optgroup label={provider}>
+          {#each models as model (model.value)}
+            <option value={model.value}>{model.name}</option>
+          {/each}
+        </optgroup>
+      {:else}
+        {#each models as model (model.value)}
+          <option value={model.value}>{model.name}</option>
+        {/each}
+      {/if}
     {/each}
   </select>
   {#if current.efforts.length}

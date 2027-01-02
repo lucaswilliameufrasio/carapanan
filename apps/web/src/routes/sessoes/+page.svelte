@@ -37,7 +37,7 @@
       <span class="grow">
         <b>{talk.title ?? 'Conversa nova'}</b>
         <small>
-          {app.agentName(talk.agent)} · {app.projectOf(talk)}{talk.model
+          {app.agentName(talk.agent, talk.engine)} · {app.projectOf(talk)}{talk.model
             ? ` · ${talk.model}`
             : ''}{#if talk.queued}<span class="queueCount">{talk.queued} na fila</span>{/if}
         </small>
@@ -53,7 +53,9 @@
       <span class="grow">
         <b>{one.title}</b>
         <small>
-          {app.agentName(one.agent)} · {folderName(one.workspace)} · {ago(one.updated_at_ms)}
+          {app.agentName(one.agent, one.engine)} · {folderName(one.workspace)} · {ago(
+            one.updated_at_ms,
+          )}
         </small>
       </span>
       <Icon name="ArrowRight" />

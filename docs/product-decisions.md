@@ -1706,8 +1706,8 @@ Pernilongo. Os outros entram na ordem da [proposta](proposals/coordenador-contin
 
 **Data:** 31 de dezembro de 2026
 
-**Status:** aprovado pelo operador. O terminal com Claude Code funciona; web, celular e OpenCode
-vêm depois.
+**Status:** aprovado pelo operador. O terminal com Claude Code funciona; web e celular vieram na
+PD-72 e o OpenCode na PD-73.
 
 - O chat conversa com o binário oficial do Claude Code, no plano do operador. O agente próprio
   entra depois, como outra opção.
@@ -1737,3 +1737,24 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
 - O que um agente escreve aparece como texto. As provas servidas são imagem, vídeo e texto puro, e a
   página não executa nem carrega nada de fora.
 - Um pedido feito no navegador vira proposta. Nada começa sem aprovação, e o merge continua fora.
+
+## PD-73 — OpenCode como opção no chat
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador. Funciona no terminal, na web e no celular.
+
+- Claude Code continua o padrão. A pessoa escolhe quem responde ao abrir a conversa, e a escolha
+  fica salva com ela.
+- O Carapanã abre o binário oficial com `opencode acp`, um processo por conversa, sem porta aberta.
+  As contas e os modelos são os que o operador já configurou no OpenCode.
+- O OpenCode permite tudo por padrão. Cada processo recebe regras do Carapanã, aplicadas depois das
+  do operador e das da pasta: ler e buscar é livre; `.env`, pasta de fora, comando e o resto
+  perguntam. Planejar nega edição. Editar libera arquivos, menos os que podem executar algo depois.
+- Delegar a um subagente do OpenCode fica negado, porque ele segue as próprias permissões.
+- Permitir vale uma vez. O Carapanã nunca responde "sempre", mas as aprovações permanentes que o
+  operador já salvou dentro do OpenCode continuam valendo.
+- Em pasta sem confiança, a configuração e os plugins dela não carregam, porque plugin é código.
+- A mensagem só sai depois que o OpenCode confirma o modo. Se ele recusar, a conversa fecha.
+- Trocar de modo durante uma resposta pode valer só para a próxima. A tela avisa.
+- Estas regras são do OpenCode, não uma sandbox: um comando permitido roda com o acesso do operador.

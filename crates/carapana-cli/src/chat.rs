@@ -1,8 +1,10 @@
-//! `carapanan chat`: a conversation with Claude Code in the terminal.
+//! `carapanan chat`: a conversation with Claude Code or OpenCode in the terminal.
 
 mod view;
 
-use carapana_coordinator::{Chat, ChatMode, Conversation, Home, Opening, Permission, Store, Talk};
+use carapana_coordinator::{
+    Chat, ChatMode, Conversation, Engine, Home, Model, Opening, Permission, Store, Talk,
+};
 use carapana_storage::user_data_directory;
 use clap::Args;
 use crossterm::{
@@ -46,6 +48,9 @@ pub(crate) struct ChatArgs {
     card: Option<i64>,
     #[arg(long)]
     model: Option<String>,
+    /// Talk to OpenCode instead of Claude Code.
+    #[arg(long, conflicts_with = "card")]
+    opencode: bool,
 }
 
 /// What the screen asks that the conversation itself does not do.
@@ -133,14 +138,14 @@ impl Input {
     }
 }
 
-/// Commands this screen answers by itself. The others go to Claude Code.
+/// Commands this screen answers by itself. The others go to the agent.
 const COMMANDS: [(&str, &str); 13] = [
     ("agora", "Interrompe e envia esta mensagem já: /agora TEXTO"),
     ("ajuda", "Mostra as teclas"),
     ("card", "Transforma a conversa em cards propostos"),
     ("esforco", "Escolhe o esforço de raciocínio"),
     ("fila", "Vê, edita, move ou remove mensagens da fila"),
-    ("modelo", "Escolhe o modelo"),
+    ("modelo", "Escolhe o modelo; /modelo TEXTO filtra a lista"),
     ("modo", "Troca entre Planejar, Perguntar e Editar"),
     ("mudancas", "Mostra as mudanças na pasta"),
     ("nova", "Começa outra conversa"),
@@ -166,6 +171,8 @@ struct App {
     permission_scroll: usize,
     chats: Vec<Chat>,
     panel: Panel,
+    /// What the models on the list must have in their name.
+    wanted_model: String,
     palette_row: usize,
     palette_closed: bool,
     expanded: bool,
@@ -191,6 +198,7 @@ impl App {
             permission_scroll: 0,
             chats: Vec::new(),
             panel: Panel::None,
+            wanted_model: String::new(),
             palette_row: 0,
             palette_closed: false,
             expanded: false,
@@ -249,7 +257,10 @@ impl App {
             }
             "esforco" => self.panel = Panel::Efforts(0),
             "fila" => self.panel = Panel::Queue(0),
-            "modelo" => self.panel = Panel::Models(0),
+            "modelo" => {
+                self.wanted_model = rest.to_lowercase();
+                self.panel = Panel::Models(0);
+            }
             "modo" => self.next_mode(),
             "mudancas" => self.actions.push(Action::ShowChanges),
             "nova" => self.actions.push(Action::Open(None)),
@@ -258,6 +269,18 @@ impl App {
             "sessoes" => self.panel = Panel::Chats(0),
             _ => self.actions.push(Action::Quit),
         }
+    }
+
+    fn models(&self) -> Vec<&Model> {
+        self.talk
+            .models
+            .iter()
+            .filter(|model| {
+                [&model.name, &model.value]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&self.wanted_model))
+            })
+            .collect()
     }
 
     fn next_mode(&mut self) {
@@ -476,7 +499,7 @@ impl App {
         }
         let efforts = self.talk.efforts().to_vec();
         let length = match &self.panel {
-            Panel::Models(_) => self.talk.models.len(),
+            Panel::Models(_) => self.models().len(),
             Panel::Efforts(_) => efforts.len(),
             Panel::Chats(_) => self.chats.len(),
             Panel::Queue(_) => self.talk.queue.len(),
@@ -506,7 +529,7 @@ impl App {
             KeyCode::Down => *row = (selected + 1).min(length - 1),
             KeyCode::Enter => match &self.panel {
                 Panel::Models(_) => {
-                    let model = self.talk.models[selected].value.clone();
+                    let model = self.models()[selected].value.clone();
                     self.panel = Panel::None;
                     self.talk.set_model(&model);
                 }
@@ -576,15 +599,24 @@ pub(crate) fn run(args: ChatArgs) -> Result<(), Box<dyn Error>> {
         return Err("the chat needs a terminal".into());
     }
     let home = Home::new(user_data_directory()?)?;
-    home.executor().ready()?;
     let mut opening = if let Some(id) = args.card {
         Opening::of_card(&home, id)?
     } else {
+        let engine = if args.opencode {
+            Engine::OpenCode
+        } else {
+            Engine::Claude
+        };
         let store = home.store()?;
         let workspace = args.folder.canonicalize()?;
         let chats = store.chats(&workspace)?;
         let chosen = if args.continue_latest {
-            Some(chats.first().ok_or("no conversation in this folder yet")?)
+            Some(
+                chats
+                    .iter()
+                    .find(|chat| !args.opencode || chat.engine == engine)
+                    .ok_or("no conversation in this folder yet")?,
+            )
         } else {
             chats
                 .iter()
@@ -594,12 +626,14 @@ pub(crate) fn run(args: ChatArgs) -> Result<(), Box<dyn Error>> {
             resume: args.resume.or(chosen.map(|chat| chat.session.clone())),
             title: chosen.map(|chat| chat.title.clone()),
             agent: args.agent.or(chosen.and_then(|chat| chat.agent.clone())),
+            engine: chosen.map_or(engine, |chat| chat.engine),
             trusted: trusted(&store, &workspace)?,
             workspace,
             ..Opening::default()
         }
     };
     opening.model = args.model;
+    home.ready(opening.engine)?;
     let place = match (&opening.title, opening.card) {
         (Some(title), Some(_)) => title.clone(),
         _ => opening.workspace.display().to_string(),

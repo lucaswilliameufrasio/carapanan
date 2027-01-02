@@ -20,6 +20,13 @@ describe('merge', () => {
     expect(first.entries[1]).toMatchObject({ text: 'o' });
   });
 
+  it('Should keep the models until the server sends others', () => {
+    const models = [{ value: 'a', resolved: 'a', name: 'A', description: '', efforts: [] }];
+    const first = merge(undefined, { ...news(0, []), models });
+    expect(merge(first, news(0, [])).models).toEqual(models);
+    expect(merge(first, { ...news(0, []), models: [] }).models).toEqual([]);
+  });
+
   it('Should drop a message the server took back', () => {
     const first = merge(undefined, news(1, [{ index: 0, type: 'user', text: 'oi' }]));
     expect(merge(first, news(0, [])).entries).toEqual([]);

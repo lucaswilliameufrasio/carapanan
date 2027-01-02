@@ -12,6 +12,8 @@ export type Entry = { index: number } & (
   | { type: 'notice'; text: string }
 );
 
+/** The program that answers. */
+export type Engine = 'claude' | 'opencode';
 export type TalkState = 'waiting' | 'working' | 'paused' | 'ready';
 export type Mode = 'plan' | 'ask' | 'edit';
 export type Permission = { id: string; tool: string; detail: string };
@@ -23,6 +25,7 @@ export type Talk = {
   title: string | null;
   workspace: string;
   agent: string | null;
+  engine: Engine;
   card: number | null;
   state: TalkState;
   entries: Entry[];
@@ -50,11 +53,19 @@ export type Order =
   | { type: 'move_queued'; id: number; forward: boolean }
   | { type: 'remove_queued'; id: number };
 
+/** The models and the commands come only when they changed. */
+export type News = Omit<Talk, 'models' | 'commands'> & Partial<Pick<Talk, 'models' | 'commands'>>;
+
 /** Join what is on the screen with what changed. The server can also take the last entries back. */
-export function merge(shown: Talk | undefined, news: Talk): Talk {
+export function merge(shown: Talk | undefined, news: News): Talk {
   const entries = shown?.entries.slice(0, news.total) ?? [];
   for (const entry of news.entries) {
     entries[entry.index] = entry;
   }
-  return { ...news, entries };
+  return {
+    ...news,
+    entries,
+    models: news.models ?? shown?.models ?? [],
+    commands: news.commands ?? shown?.commands ?? [],
+  };
 }

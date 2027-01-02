@@ -7,8 +7,11 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +20,7 @@ const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TOOL_OUTPUT_CHARS: usize = 4_000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What Claude Code may do without asking.
+/// What the agent may do without asking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatMode {
@@ -59,6 +62,10 @@ pub struct ChatOptions {
     pub resume: Option<String>,
     /// The agent's instructions, added to those of Claude Code.
     pub instructions: Option<String>,
+    /// The document those instructions come from.
+    pub instructions_file: Option<PathBuf>,
+    /// Send again what was said in the session. Only OpenCode needs this: it keeps its own history.
+    pub replay: bool,
     /// Load instructions, settings, hooks and MCP servers that live in the workspace. They can run
     /// commands without asking, so this is only for a workspace the operator trusts.
     pub trust_workspace: bool,
@@ -118,7 +125,7 @@ pub enum ChatEvent {
         output: String,
     },
     Permission(Permission),
-    /// Claude Code no longer needs this answer.
+    /// The agent no longer needs this answer.
     PermissionWithdrawn(String),
     /// Share of the plan already used, from 0 to 100.
     Quota {
@@ -151,10 +158,125 @@ impl Permission {
     }
 }
 
+/// Which program answers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    #[default]
+    Claude,
+    OpenCode,
+}
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        [Self::Claude, Self::OpenCode]
+            .into_iter()
+            .find(|engine| engine.as_str() == name)
+    }
+}
+
+/// The input of an agent, one JSON message per line.
+#[derive(Clone)]
+pub(crate) struct Input(Arc<Mutex<Option<ChildStdin>>>);
+
+impl Input {
+    pub(crate) fn write(&self, message: &Value) -> Result<(), CoordinatorError> {
+        let mut input = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(input) = input.as_mut() else {
+            return Err(CoordinatorError::refused("the conversation is closed"));
+        };
+        let mut line = serde_json::to_vec(message)?;
+        line.push(b'\n');
+        input.write_all(&line)?;
+        input.flush()?;
+        Ok(())
+    }
+}
+
+/// A process that talks in JSON lines. Dropping it ends it and everything it started.
+pub(crate) struct Process {
+    child: Child,
+    input: Input,
+}
+
+impl Process {
+    pub(crate) fn start(
+        command: &mut Command,
+        program: &str,
+        sender: Sender<ChatEvent>,
+        mut read: impl FnMut(&Input, &Value) -> Vec<ChatEvent> + Send + 'static,
+    ) -> Result<Self, CoordinatorError> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| {
+                CoordinatorError::refused(format!("could not start {program}: {error}"))
+            })?;
+        let input = Input(Arc::new(Mutex::new(child.stdin.take())));
+        if let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) {
+            let errors = thread::spawn(move || {
+                let mut text = Vec::new();
+                let mut stderr = BufReader::new(stderr);
+                let mut line = Vec::new();
+                while matches!(stderr.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+                    text.append(&mut line);
+                    let excess = text.len().saturating_sub(2_000);
+                    text.drain(..excess);
+                }
+                String::from_utf8_lossy(&text).trim().to_owned()
+            });
+            let replies = input.clone();
+            thread::spawn(move || {
+                read_events(stdout, &sender, |message| read(&replies, message));
+                let _ = sender.send(ChatEvent::Closed(errors.join().unwrap_or_default()));
+            });
+        }
+        Ok(Self { child, input })
+    }
+
+    pub(crate) fn input(&self) -> &Input {
+        &self.input
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Closing its input lets the agent save the session and leave by itself. A writer that is
+        // stuck holds the lock, and ending the process frees it.
+        if let Ok(mut input) = self.input.0.try_lock() {
+            input.take();
+        }
+        let started = Instant::now();
+        while started.elapsed() < CLOSE_TIMEOUT && matches!(self.child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let group = rustix::process::Pid::from_child(&self.child);
+        // The group can outlive its leader; a missing group is the expected case.
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = self.child.wait();
+    }
+}
+
 /// One Claude Code process. Dropping it ends the process and everything it started.
 pub struct ClaudeChat {
-    child: Child,
-    input: Option<ChildStdin>,
+    process: Process,
     events: Receiver<ChatEvent>,
     requests: u64,
 }
@@ -193,37 +315,12 @@ impl ClaudeChat {
                 command.arg(format!("{flag}={value}"));
             }
         }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|error| {
-                CoordinatorError::refused(format!("could not start {}: {error}", executor.program))
-            })?;
-        let input = child.stdin.take();
         let (sender, events) = mpsc::channel();
-        if let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) {
-            let errors = thread::spawn(move || {
-                let mut text = Vec::new();
-                let mut stderr = BufReader::new(stderr);
-                let mut line = Vec::new();
-                while matches!(stderr.read_until(b'\n', &mut line), Ok(read) if read > 0) {
-                    text.append(&mut line);
-                    let excess = text.len().saturating_sub(2_000);
-                    text.drain(..excess);
-                }
-                String::from_utf8_lossy(&text).trim().to_owned()
-            });
-            thread::spawn(move || {
-                read_events(stdout, &sender);
-                let _ = sender.send(ChatEvent::Closed(errors.join().unwrap_or_default()));
-            });
-        }
+        let process = Process::start(&mut command, &executor.program, sender, |_, message| {
+            translate(message)
+        })?;
         let mut chat = Self {
-            child,
-            input,
+            process,
             events,
             requests: 0,
         };
@@ -279,33 +376,15 @@ impl ClaudeChat {
     }
 
     fn write(&mut self, message: &Value) -> Result<(), CoordinatorError> {
-        let Some(input) = &mut self.input else {
-            return Err(CoordinatorError::refused("the conversation is closed"));
-        };
-        let mut line = serde_json::to_vec(message)?;
-        line.push(b'\n');
-        input.write_all(&line)?;
-        input.flush()?;
-        Ok(())
+        self.process.input().write(message)
     }
 }
 
-impl Drop for ClaudeChat {
-    fn drop(&mut self) {
-        // Closing its input lets Claude Code save the session and leave by itself.
-        drop(self.input.take());
-        let started = Instant::now();
-        while started.elapsed() < CLOSE_TIMEOUT && matches!(self.child.try_wait(), Ok(None)) {
-            thread::sleep(Duration::from_millis(20));
-        }
-        let group = rustix::process::Pid::from_child(&self.child);
-        // The group can outlive its leader; a missing group is the expected case.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        let _ = self.child.wait();
-    }
-}
-
-fn read_events(stdout: ChildStdout, sender: &Sender<ChatEvent>) {
+fn read_events(
+    stdout: ChildStdout,
+    sender: &Sender<ChatEvent>,
+    mut read: impl FnMut(&Value) -> Vec<ChatEvent>,
+) {
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
     loop {
@@ -321,7 +400,7 @@ fn read_events(stdout: ChildStdout, sender: &Sender<ChatEvent>) {
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        for event in translate(&message) {
+        for event in read(&message) {
             if sender.send(event).is_err() {
                 return;
             }
@@ -329,11 +408,11 @@ fn read_events(stdout: ChildStdout, sender: &Sender<ChatEvent>) {
     }
 }
 
-fn text(value: &Value) -> String {
+pub(crate) fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-fn array(value: &Value) -> &[Value] {
+pub(crate) fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -470,7 +549,7 @@ fn control_response(response: &Value) -> Vec<ChatEvent> {
 
 /// A tool's input as a person reads it. Nothing is cut or left out, because the operator decides on
 /// this text; only the description the model wrote for its own command is skipped.
-fn tool_detail(input: &Value) -> String {
+pub(crate) fn tool_detail(input: &Value) -> String {
     let Some(fields) = input.as_object() else {
         return String::new();
     };
@@ -504,7 +583,7 @@ fn tool_detail(input: &Value) -> String {
     lines.join("\n")
 }
 
-fn tool_output(content: &Value) -> String {
+pub(crate) fn tool_output(content: &Value) -> String {
     let output = match content {
         Value::String(text) => text.clone(),
         _ => array(content)

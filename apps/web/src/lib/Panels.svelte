@@ -9,7 +9,8 @@
   import type { IconName } from './Icon.svelte';
   import Modal from './Modal.svelte';
   import Option from './Option.svelte';
-  import { folderName, plain, STAGES } from './words.ts';
+  import type { Engine } from './talk.ts';
+  import { ENGINES, folderName, plain, STAGES } from './words.ts';
 
   const PAGES = [
     ['Precisa de você', '/', 'Inbox'],
@@ -26,6 +27,7 @@
   let folder = $state('');
   let other = $state('');
   let agent = $state('');
+  let engine = $state<Engine>('claude');
   let text = $state('');
   let busy = $state(false);
   const found = (value: string) => plain(value).includes(plain(wanted.trim()));
@@ -59,7 +61,7 @@
   async function start(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
-    await app.open({ workspace: folder || other.trim(), agent: agent || null });
+    await app.open({ workspace: folder || other.trim(), agent: agent || null, engine });
     busy = false;
   }
 
@@ -205,8 +207,15 @@
         </label>
       {/if}
       <label>
+        Quem responde<select bind:value={engine}>
+          {#each Object.entries(ENGINES) as [value, name] (value)}
+            <option {value}>{name}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
         Agente<select bind:value={agent}>
-          <option value="">Claude Code, sem agente</option>
+          <option value="">Sem agente</option>
           {#each app.data.agents as one (one.id)}
             <option value={one.id}>{one.name} · {STAGES[one.stage] ?? one.stage}</option>
           {/each}

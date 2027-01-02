@@ -132,9 +132,11 @@ test('a folder is only trusted when the operator says so', async ({ page }) => {
   });
   await page.goto('/sessoes');
   await page.getByRole('button', { name: 'Nova sessão' }).click();
+  await page.getByLabel('Quem responde').selectOption('OpenCode');
   await page.getByRole('button', { name: 'Iniciar sessão' }).click();
   await page.getByRole('button', { name: 'Abrir sem usar as configurações dela' }).click();
   await expect(page).toHaveURL('/sessoes/7');
+  expect(fake.sent.at(-1)?.body).toMatchObject({ engine: 'opencode' });
   expect(fake.sent.map((one) => (one.body as { trust?: boolean }).trust)).toEqual([
     undefined,
     false,

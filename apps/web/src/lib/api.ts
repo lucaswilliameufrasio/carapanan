@@ -1,4 +1,4 @@
-import { merge, type Order, type Talk } from './talk.ts';
+import { merge, type News, type Order, type Talk } from './talk.ts';
 
 /** Why a request failed, in terms the screens act on. */
 export type FailureCode = 'offline' | 'unpaired' | 'not_found' | 'gone' | 'refused' | 'internal';
@@ -55,7 +55,7 @@ export function follow(
     connected(true);
   };
   events.onmessage = (event: MessageEvent<string>) => {
-    talk = merge(talk, JSON.parse(event.data) as Talk);
+    talk = merge(talk, JSON.parse(event.data) as News);
     show(talk);
   };
   events.onerror = () => connected(false);
