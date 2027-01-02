@@ -1,5 +1,4 @@
 import js from '@eslint/js';
-import tailwind from 'eslint-plugin-better-tailwindcss';
 import svelte from 'eslint-plugin-svelte';
 import globals from 'globals';
 import ts from 'typescript-eslint';
@@ -12,10 +11,7 @@ export default [
   { files: ['**/*.svelte'], languageOptions: { parserOptions: { parser: ts.parser } } },
   {
     files: ['**/*.svelte'],
-    plugins: { 'better-tailwindcss': tailwind },
-    settings: { 'better-tailwindcss': { entryPoint: 'src/app.css', detectComponentClasses: true } },
     rules: {
-      ...tailwind.configs.correctness.rules,
       'no-restricted-imports': [
         'error',
         {

@@ -108,7 +108,7 @@ pub struct TaskEvent {
 }
 
 /// A conversation the operator can continue. Claude Code keeps what was said.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Chat {
     pub session: String,
     pub workspace: PathBuf,
@@ -116,6 +116,15 @@ pub struct Chat {
     /// The agent's document name, when the conversation is with one.
     pub agent: Option<String>,
     pub updated_at_ms: i64,
+}
+
+/// A browser the operator paired. Only the digest of its token is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    pub paired_at_ms: i64,
+    pub seen_at_ms: i64,
 }
 
 pub struct Store {
@@ -168,6 +177,17 @@ impl Store {
                  title TEXT NOT NULL,
                  agent TEXT,
                  updated_at_ms INTEGER NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS pairing_codes (
+                 digest TEXT PRIMARY KEY,
+                 expires_at_ms INTEGER NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS devices (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 digest TEXT NOT NULL UNIQUE,
+                 paired_at_ms INTEGER NOT NULL,
+                 seen_at_ms INTEGER NOT NULL
              ) STRICT;
              CREATE TABLE IF NOT EXISTS trusted_workspaces (path TEXT PRIMARY KEY) STRICT;
              CREATE INDEX IF NOT EXISTS events_by_time ON events (at_ms);",
@@ -237,11 +257,24 @@ impl Store {
     }
 
     pub fn events_since(&self, since_ms: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
-        let mut statement = self.connection.prepare(
-            "SELECT task_id, at_ms, kind, detail FROM events WHERE at_ms >= ?1 ORDER BY id",
-        )?;
+        self.events("WHERE at_ms >= ?1 ORDER BY id", since_ms)
+    }
+
+    pub fn events_of(&self, task: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        self.events("WHERE task_id = ?1 ORDER BY id", task)
+    }
+
+    /// The newest first, without each check.
+    pub fn latest_events(&self, limit: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        self.events("WHERE kind <> 'check' ORDER BY id DESC LIMIT ?1", limit)
+    }
+
+    fn events(&self, which: &str, value: i64) -> Result<Vec<TaskEvent>, CoordinatorError> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT task_id, at_ms, kind, detail FROM events {which}"
+        ))?;
         let events = statement
-            .query_map([since_ms], |row| {
+            .query_map([value], |row| {
                 Ok(TaskEvent {
                     task_id: row.get(0)?,
                     at_ms: row.get(1)?,
@@ -336,17 +369,105 @@ impl Store {
              WHERE workspace = ?1 ORDER BY updated_at_ms DESC LIMIT 50",
         )?;
         let chats = statement
-            .query_map([path_text(workspace)?], |row| {
-                Ok(Chat {
-                    session: row.get(0)?,
-                    workspace: PathBuf::from(row.get::<_, String>(1)?),
-                    title: row.get(2)?,
-                    agent: row.get(3)?,
-                    updated_at_ms: row.get(4)?,
-                })
-            })?
+            .query_map([path_text(workspace)?], read_chat)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(chats)
+    }
+
+    /// Conversations of every folder, the latest first.
+    pub fn all_chats(&self) -> Result<Vec<Chat>, CoordinatorError> {
+        let mut statement = self.connection.prepare(
+            "SELECT session, workspace, title, agent, updated_at_ms FROM chats
+             ORDER BY updated_at_ms DESC LIMIT 100",
+        )?;
+        let chats = statement
+            .query_map([], read_chat)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(chats)
+    }
+
+    /// Accept a pairing code once, until it expires.
+    pub fn save_pairing_code(
+        &self,
+        digest: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), CoordinatorError> {
+        self.connection.execute(
+            "INSERT INTO pairing_codes (digest, expires_at_ms) VALUES (?1, ?2)",
+            params![digest, expires_at_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Trade a pairing code for a device. None when the code is unknown, used or expired.
+    pub fn pair_device(
+        &mut self,
+        code_digest: &str,
+        name: &str,
+        token_digest: &str,
+        now_ms: i64,
+    ) -> Result<Option<Device>, CoordinatorError> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM pairing_codes WHERE expires_at_ms <= ?1",
+            [now_ms],
+        )?;
+        let used =
+            transaction.execute("DELETE FROM pairing_codes WHERE digest = ?1", [code_digest])?;
+        let device = if used == 1 {
+            transaction.execute(
+                "INSERT INTO devices (name, digest, paired_at_ms, seen_at_ms)
+                 VALUES (?1, ?2, ?3, ?3)",
+                params![name, token_digest, now_ms],
+            )?;
+            Some(Device {
+                id: transaction.last_insert_rowid(),
+                name: name.to_owned(),
+                paired_at_ms: now_ms,
+                seen_at_ms: now_ms,
+            })
+        } else {
+            None
+        };
+        transaction.commit()?;
+        Ok(device)
+    }
+
+    pub fn device(&self, token_digest: &str) -> Result<Option<Device>, CoordinatorError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id, name, paired_at_ms, seen_at_ms FROM devices WHERE digest = ?1",
+                [token_digest],
+                read_device,
+            )
+            .optional()?)
+    }
+
+    pub fn devices(&self) -> Result<Vec<Device>, CoordinatorError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, paired_at_ms, seen_at_ms FROM devices ORDER BY seen_at_ms DESC",
+        )?;
+        let devices = statement
+            .query_map([], read_device)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(devices)
+    }
+
+    pub fn see_device(&self, id: i64, now_ms: i64) -> Result<(), CoordinatorError> {
+        self.connection.execute(
+            "UPDATE devices SET seen_at_ms = ?2 WHERE id = ?1",
+            params![id, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// False when there was no such device.
+    pub fn revoke_device(&self, id: i64) -> Result<bool, CoordinatorError> {
+        let removed = self
+            .connection
+            .execute("DELETE FROM devices WHERE id = ?1", [id])?;
+        Ok(removed == 1)
     }
 
     pub fn trust_workspace(&self, workspace: &Path) -> Result<(), CoordinatorError> {
@@ -393,6 +514,25 @@ fn insert_event(
         params![id, now_ms, kind, detail],
     )?;
     Ok(())
+}
+
+fn read_chat(row: &Row<'_>) -> rusqlite::Result<Chat> {
+    Ok(Chat {
+        session: row.get(0)?,
+        workspace: PathBuf::from(row.get::<_, String>(1)?),
+        title: row.get(2)?,
+        agent: row.get(3)?,
+        updated_at_ms: row.get(4)?,
+    })
+}
+
+fn read_device(row: &Row<'_>) -> rusqlite::Result<Device> {
+    Ok(Device {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        paired_at_ms: row.get(2)?,
+        seen_at_ms: row.get(3)?,
+    })
 }
 
 fn read_task(row: &Row<'_>) -> rusqlite::Result<Task> {

@@ -5,6 +5,7 @@
 
 mod agent;
 mod chat;
+mod conversation;
 mod git;
 mod intake;
 mod process;
@@ -20,11 +21,15 @@ pub use chat::{
     ChatEvent, ChatMode, ChatOptions, ClaudeChat, Model, Permission, SlashCommand, session_history,
     workspace_changes,
 };
+pub use conversation::{
+    Action, Conversation, Entry, EntryKind, Home, Opening, Queued, Quota, Talk, ToolState,
+    propose_cards,
+};
 pub use intake::{Intake, ask};
 pub use report::summary_markdown;
 pub use role::{Role, Stage, load_roles, restore_default_roles};
 pub use runner::{Coordinator, Limits, Step};
-pub use store::{Chat, NewTask, Store, Task, TaskEvent, TaskState};
+pub use store::{Chat, Device, NewTask, Store, Task, TaskEvent, TaskState};
 
 use std::{fmt, io};
 

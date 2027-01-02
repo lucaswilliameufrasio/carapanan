@@ -7,6 +7,7 @@ members = [
     "crates/carapana-daemon",
     "crates/carapana-coordinator",
     "crates/carapana-cli",
+    "crates/carapana-web",
     "crates/carapana-tools",
     "crates/carapana-openai",
     "prototypes/terminal",

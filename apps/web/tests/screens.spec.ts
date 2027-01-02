@@ -1,0 +1,226 @@
+import { expect, type Page, test } from '@playwright/test';
+import { computer } from './computer';
+
+const SIZES = [
+  [1440, 900],
+  [844, 390],
+  [667, 320],
+  [390, 844],
+  [360, 640],
+] as const;
+
+/** Nothing is wider than the screen. */
+async function fits(page: Page, name: string) {
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  expect(wide, name).toBeLessThanOrEqual(0);
+}
+
+test('every screen fits in every size', async ({ page }) => {
+  await computer(page);
+  for (const path of [
+    '/',
+    '/cards',
+    '/cards/3',
+    '/agentes',
+    '/sessoes',
+    '/resumo',
+    '/atividade',
+    '/dispositivos',
+    '/aparencia',
+  ]) {
+    await page.goto(path);
+    for (const [width, height] of SIZES) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator('h1')).toBeVisible();
+      await fits(page, `${path} ${width}x${height}`);
+      // The last thing on the page can be reached, clear of the menu below it.
+      await page.locator('main :is(a, button, input)').last().click({ trial: true });
+    }
+  }
+});
+
+test('turning the phone keeps the draft, the end of the talk and the way to answer', async ({
+  page,
+}) => {
+  const fake = await computer(page);
+  await page.goto('/sessoes/7');
+  const draft = page.getByRole('textbox', { name: 'Mensagem' });
+  await draft.fill('Um rascunho');
+  fake.talk.state = 'waiting';
+  fake.talk.permissions = [{ id: 'p', tool: 'Bash', detail: 'npm test' }];
+  await fake.show();
+  for (const [width, height] of [...SIZES.slice(1), SIZES[1]]) {
+    await page.setViewportSize({ width, height });
+    await expect(draft).toHaveValue('Um rascunho');
+    await expect(draft).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Permitir uma vez' })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(page.getByRole('button', { name: 'Enviar agora' })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Fim', exact: true })).toBeHidden();
+    await fits(page, `${width}x${height}`);
+  }
+});
+
+test('a card is approved after it is read', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/');
+  await expect(page.getByText('O limite é 10 ou 15 minutos?')).toBeVisible();
+  await page.getByRole('link', { name: 'Ler e aprovar' }).click();
+  await expect(page.getByText('Pedido <b>completo</b>')).toBeVisible();
+  await page.getByRole('button', { name: 'Aprovar card' }).click();
+  await expect.poll(() => fake.sent).toEqual([{ path: 'cards/3/approve', body: {} }]);
+});
+
+test('an answer sends the card back with the guidance', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/cards/2');
+  await page.getByRole('button', { name: 'Responder' }).click();
+  await page.getByLabel('Orientação').fill('Use 15');
+  await page.getByRole('button', { name: 'Enviar' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(fake.sent).toEqual([{ path: 'cards/2/retry', body: { message: 'Use 15' } }]);
+});
+
+test('a message is queued, sent now or kept when the computer is away', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/sessoes/7');
+  const draft = page.getByRole('textbox', { name: 'Mensagem' });
+  fake.talk.state = 'working';
+  await fake.show();
+  await draft.fill('Primeira');
+  await page.getByRole('button', { name: 'Pôr na fila' }).click();
+  await expect(draft).toHaveValue('');
+  await draft.fill('Urgente');
+  await page.getByRole('button', { name: 'Enviar agora' }).click();
+  await expect(draft).toHaveValue('');
+  expect(fake.sent.map((one) => one.body)).toEqual([
+    { type: 'send', text: 'Primeira' },
+    { type: 'send_now', text: 'Urgente' },
+  ]);
+
+  fake.failure = 'offline';
+  await draft.fill('Não perca');
+  await page.getByRole('button', { name: 'Enviar agora' }).click();
+  await expect(page.getByText('Sem conexão com o computador')).toBeVisible();
+  await expect(draft).toHaveValue('Não perca');
+  await fake.drop();
+  await expect(page.getByRole('button', { name: 'Enviar agora' })).toBeDisabled();
+  expect(fake.sent).toHaveLength(2);
+});
+
+test('commands are chosen from the keyboard', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/sessoes/7');
+  const draft = page.getByRole('textbox', { name: 'Mensagem' });
+  await draft.fill('/plan');
+  await draft.press('Enter');
+  await expect.poll(() => fake.sent.at(-1)?.body).toEqual({ type: 'mode', mode: 'plan' });
+  await draft.fill('/comp');
+  await draft.press('Tab');
+  await expect(draft).toHaveValue('/compact ');
+});
+
+test('a folder is only trusted when the operator says so', async ({ page }) => {
+  const fake = await computer(page);
+  await page.route('**/api/talks', async (route) => {
+    const body = route.request().postDataJSON();
+    fake.sent.push({ path: 'talks', body });
+    await route.fulfill({
+      json: body.trust === undefined ? { needs_trust: '/casa/loja' } : { id: 7 },
+    });
+  });
+  await page.goto('/sessoes');
+  await page.getByRole('button', { name: 'Nova sessão' }).click();
+  await page.getByRole('button', { name: 'Iniciar sessão' }).click();
+  await page.getByRole('button', { name: 'Abrir sem usar as configurações dela' }).click();
+  await expect(page).toHaveURL('/sessoes/7');
+  expect(fake.sent.map((one) => (one.body as { trust?: boolean }).trust)).toEqual([
+    undefined,
+    false,
+  ]);
+});
+
+test('pairing takes the code out of the address', async ({ page }) => {
+  const fake = await computer(page);
+  await page.goto('/parear#segredo');
+  await expect(page).toHaveURL('/parear');
+  await page.getByLabel('Nome do aparelho').fill('Celular');
+  await page.getByRole('button', { name: 'Parear' }).click();
+  await expect(page).toHaveURL('/');
+  expect(fake.sent[0]).toEqual({ path: 'pair', body: { code: 'segredo', name: 'Celular' } });
+});
+
+test('without the computer the last state stays, and a revoked device sees nothing', async ({
+  page,
+}) => {
+  const fake = await computer(page);
+  await page.goto('/cards');
+  await expect(page.getByText('feat: entrega 1')).toBeVisible();
+  fake.failure = 'offline';
+  await expect(page.getByText('Você está vendo a última atualização')).toBeVisible();
+  await expect(page.getByText('feat: entrega 1')).toBeVisible();
+  fake.failure = { status: 401, body: { error: 'unpaired' } };
+  await expect(page.getByRole('heading', { name: 'Parear este aparelho' })).toBeVisible();
+  await expect(page.getByText('feat: entrega 1')).toBeHidden();
+});
+
+test('what is being filled in survives the refresh of the page', async ({ page }) => {
+  await computer(page);
+  await page.goto('/sessoes');
+  await page.getByRole('button', { name: 'Nova sessão' }).click();
+  await page.getByRole('combobox', { name: /^Projeto/ }).selectOption('');
+  const folder = page.getByLabel('Pasta no computador');
+  await folder.fill('/casa/outra');
+  await page.waitForResponse('**/api/overview');
+  await page.waitForResponse('**/api/overview');
+  await expect(folder).toHaveValue('/casa/outra');
+});
+
+test('a question about one card does not follow to another', async ({ page }) => {
+  await computer(page);
+  await page.goto('/cards/3');
+  await page.getByRole('button', { name: 'Busca geral' }).click();
+  await page.getByRole('searchbox').fill('entrega 2');
+  await page.getByRole('button', { name: '#2' }).click();
+  await page.getByRole('button', { name: 'Cancelar card' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'feat: entrega 3' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeHidden();
+});
+
+test('on a phone the page itself scrolls, and its bars stay in place', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  await computer(page);
+  await page.goto('/cards/3');
+  await expect(page.getByRole('heading', { name: 'Etapas' })).toBeVisible();
+  await page.evaluate(() => scrollTo(0, 200));
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Busca geral' })).toBeInViewport({ ratio: 1 });
+  const menu = page.getByRole('navigation', { name: 'Principal' });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const bottom = await menu.evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(bottom).toBe(500);
+  await menu.getByRole('link', { name: 'Cards' }).click();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+});
+
+test('a conversation follows the screen when the browser reports an inexact zoom', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await computer(page);
+  await page.goto('/sessoes');
+  await page.locator('main a[href^="/sessoes/"]').first().click();
+  const message = page.getByPlaceholder('Mensagem ou / para comandos');
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => {
+    Object.defineProperty(VisualViewport.prototype, 'scale', { get: () => 1.0000001192 });
+  });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() => page.evaluate(() => document.body.getBoundingClientRect().bottom))
+    .toBe(390);
+});

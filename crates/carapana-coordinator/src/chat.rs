@@ -1,6 +1,7 @@
 //! A live conversation with the unmodified Claude Code binary, over its streaming JSON protocol.
 
 use crate::{CoordinatorError, agent::ClaudeExecutor, git::git};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -17,7 +18,8 @@ const MAX_TOOL_OUTPUT_CHARS: usize = 4_000;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What Claude Code may do without asking.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatMode {
     /// Reads and plans. Changes nothing.
     Plan,
@@ -62,7 +64,7 @@ pub struct ChatOptions {
     pub trust_workspace: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Model {
     pub value: String,
     /// The full model name behind an alias.
@@ -72,7 +74,7 @@ pub struct Model {
     pub efforts: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SlashCommand {
     pub name: String,
     pub description: String,
@@ -144,8 +146,8 @@ impl Permission {
         }
     }
 
-    pub fn is_withdrawn_by(&self, id: &str) -> bool {
-        self.id == id
+    pub fn id(&self) -> &str {
+        &self.id
     }
 }
 

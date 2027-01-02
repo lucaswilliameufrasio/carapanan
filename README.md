@@ -1,19 +1,65 @@
 # Carapanã
 
-Local-first, model-agnostic coding-agent harness, com implementação principal em Rust.
+Você pede, um time de agentes de código faz no seu computador e guarda as provas. Você acompanha,
+conversa e decide pelo navegador, pelo celular ou pelo terminal.
 
-## Planejamento
+<p>
+  <img src="docs/images/decisoes.png" alt="Tela Precisa de você, com uma proposta para aprovar, uma pergunta de um agente e a atividade recente" width="640">
+  <img src="docs/images/conversa.png" alt="Conversa no celular em que o agente mostra a mudança e espera a permissão" width="200">
+</p>
+
+_Telas do aplicativo com dados fictícios._
+
+## Para que serve
+
+- Escrever um pedido em português e receber cards prontos para aprovar.
+- Deixar um agente corrigindo um erro enquanto você faz outra coisa.
+- Responder a uma pergunta ou permitir um comando pelo celular.
+- Conferir o que mudou, as checagens e as capturas antes de fazer o merge.
+
+## O que resolve
+
+Quem usa agentes de código acaba tomando conta de várias abas: uma parou numa pergunta, outra diz
+que terminou sem ter testado. O Carapanã junta tudo em **Precisa de você**, passa cada entrega por
+checagens isoladas, revisão de outro modelo e um teste de uso, e só então chama você.
+
+## Por que esse nome
+
+Carapanã é como se chama o pernilongo na Amazônia. Ele é pequeno e insiste até conseguir, como os
+agentes, que têm nomes da mesma família: Muriçoca, Mutuca, Maruim.
+
+## Estado atual
+
+Piloto no Linux, com o Claude Code no seu plano. Ainda não há instalador nem versão publicada.
+O merge é sempre seu. OpenCode na conversa, leitura de trackers e um agente próprio ainda não existem.
 
 - [Plano de desenvolvimento](docs/development-plan.md)
-- [Decisões de produto e comportamento — revisão de 4 de outubro de 2026](docs/product-decisions.md)
+- [Decisões de produto](docs/product-decisions.md)
 - [Progresso das tarefas em andamento](docs/progress/README.md)
 
-**Estado atual:** Delivery 0 (protótipo com fixtures) foi aprovado; Delivery 2 está
-em andamento. A CLI/TUI real Unix consulta o daemon; a CLI também cria sessões pausadas e
-persiste mensagens inertes na fila. Recovery só pode ser retomado com revalidação e
-confirmação explícita. O protótipo web/mobile continua isolado, com estado simulado: ainda
-não se conecta ao daemon. O agente próprio ainda não executa tarefas. O **coordenador**, em
-piloto no Linux, já entrega tarefas aprovadas ao Claude Code e guarda evidências.
+## Use no navegador e no celular
+
+```sh
+pnpm install && pnpm build
+carapanan web serve --assets apps/web/build
+```
+
+O comando mostra um link que pareia o navegador. Ele funciona uma vez, por dez minutos.
+
+Para o celular, escute no endereço do Tailscale do computador. Ninguém fora da sua rede chega nele:
+
+```sh
+carapanan web serve --assets apps/web/build --listen 100.64.0.10:7979
+carapanan web pair --origin http://100.64.0.10:7979
+```
+
+- Um aparelho pareado faz o mesmo que você. Veja e revogue em **Dispositivos** ou com
+  `carapanan web devices` e `carapanan web revoke ID`.
+- Com `tailscale serve`, acrescente `--origin https://seu-computador.ts.net` para usar HTTPS.
+- Sem conexão, a tela mantém o que já tinha e não envia nada depois por conta própria.
+- **Novo pedido** só aceita projeto que já tem um card, porque copia dele as checagens. Os agentes
+  e as configurações do Claude Code ainda se editam no computador.
+- As conversas abertas fecham com o servidor. Elas ficam salvas e reabrem de onde pararam.
 
 ## Converse no terminal
 
@@ -103,11 +149,11 @@ carapanan work report --days 7
 - `--pull-request` envia a branch e abre a PR depois da verificação.
 - Falha volta ao mesmo agente até três vezes. Depois, ou se o login ou a cota acabar, ele para.
 - Mudança em configuração de agente ou de CI sempre espera você.
-- As aprovações vêm de comandos no terminal; elas não provam que foi uma pessoa.
+- As aprovações vêm do terminal ou de um aparelho pareado; elas não provam que foi uma pessoa.
 
 ## Experimentar
 
-Para desenvolver este protótipo: Node **26.14.0**, pnpm **12.26.0** e
+Para desenvolver: Node **26.14.0**, pnpm **12.26.0** e
 Rust **1.100.1**, os três em `mise.toml`. O helper Cargo lê o mesmo Rust em
 `rust-toolchain.toml` e não muda o default do `rustup`. Isso não define dependências do usuário
 final: o produto distribuído deverá funcionar sem instalar Node/Rust.
@@ -117,64 +163,18 @@ pnpm install
 make dev
 ```
 
-`make dev` inicia web e TUI juntos. Ao sair da TUI, encerra a web. O caminho dos
+`make dev` inicia a web e o protótipo da TUI juntos. Ao sair da TUI, encerra a web. O caminho dos
 logs web é exibido antes da TUI abrir. Para iniciar somente uma interface, use
 `pnpm dev` ou `cargo run --manifest-path prototypes/terminal/Cargo.toml -- --plain`.
 
-Para testar no celular, exponha a web na rede explicitamente:
+A web precisa de um `carapanan web serve` aberto. `pnpm dev` e `pnpm preview` repassam `/api` para
+`http://127.0.0.1:7979`; `CARAPANA_API` troca esse endereço. Abra o link de pareamento trocando a
+porta pela do `pnpm dev`. Sem variáveis, dev usa `127.0.0.1:5173` e preview usa `127.0.0.1:4173`.
+`HOST` e `PORT` mudam os dois. Porta ocupada é erro, sem troca silenciosa. Para o celular, use o
+build servido pelo `carapanan web serve`, não o servidor de desenvolvimento.
 
-```sh
-HOST=0.0.0.0 PORT=5180 make dev
-# Ou somente a web:
-HOST=0.0.0.0 PORT=5180 pnpm dev
-```
-
-Abra `http://IP-DO-MAC:5180` no celular, no mesmo Wi-Fi; no Mac,
-`ipconfig getifaddr en0` mostra o IP dessa interface. Via SSH, use o IP da máquina
-remota ou o endereço Tailscale, com os dois dispositivos conectados.
-`0.0.0.0` é o endereço de escuta, não o endereço para navegar. Libere a porta no
-firewall se necessário; use apenas redes confiáveis, pois o protótipo não tem autenticação.
-Sem variáveis (ou com valores vazios), dev usa `127.0.0.1:5173`; preview usa
-`127.0.0.1:4173`. `HOST` e `PORT` também valem para
-`pnpm --filter @carapana/web preview`. A porta deve estar entre 1 e 65535;
-se estiver ocupada, o servidor falha em vez de mudar de porta silenciosamente.
-
-Web abre na sessão atual; mobile abre em **Precisa de você**. Use o seletor
-**Cenário de revisão** para explorar approvals, recuperação, offline, cota,
-conflitos, segredos, recursos e demais fixtures. Tema acompanha o sistema com
-override. pt-BR completo; inglês ainda parcial, com fallback explícito.
-
-### Interface e identidade
-
-Web/mobile: a busca encontra sessões, telas e abas, ignora acentos e oferece
-↑/↓ + Enter, estado sem resultados e acesso por toque no cabeçalho.
-Todos os seletores (incluindo tema, cenários, configurações e edição da fila/perfis)
-abrem uma lista legível em dialog centralizado,
-com seleção marcada, navegação por teclado e foco devolvido ao fechar.
-As telas de gestão usam a largura disponível; em telas estreitas, ações quebram
-para a próxima linha sem comprimir os nomes. Avisos não cobrem o composer.
-Scrollbars seguem o tema com trilho neutro e puxador azul-acinzentado; rolagem
-nativa por toque, teclado e mouse permanece. Alto contraste usa as cores do sistema.
-
-Em **Recursos**, experimente políticas adaptativa/manual, limites livres de memória
-e paralelismo, e prévias de máquinas/pressão simuladas. Os tetos nunca aumentam sozinhos;
-a fórmula é ilustrativa, não um scheduler nem benchmark.
-Em **Providers → Adicionar provider**, escolha uma integração mapeada ou um endpoint
-custom com protocolo, referência fictícia (`cred:demo`), modelos, capacidades e variantes.
-Os modelos entram nos pickers e na fila com confirmação de compartilhamento entre providers.
-Cadastros e limites permanecem ao navegar, mas recarregar a página restaura os exemplos.
-Nenhum login, cofre de credenciais, chamada de inferência ou processo real é acionado.
-
-Modos têm cores próprias: Planejar violeta, Perguntar azul, Auto verde-água e
-Yolo coral. Low/default/high mudam a intensidade, mantendo o nome visível.
-A cor da execução e das mensagens na fila segue a seleção capturada, não a
-seleção da próxima mensagem. Âmbar continua reservado a atenção/aprovação.
-
-Marca web e favicon são vetores originais de um mosquito/pernilongo, o inseto
-conhecido como carapanã na Amazônia ([referência](https://portalamazonia.com/amazonia/portal-amazonia-responde-quanto-tempo-vive-um-carapana/)).
-O ASCII fica **somente na TUI**, à esquerda do nome: anima as asas na entrada
-(até 4 segundos) e durante o processamento simulado. `--no-animation` ou
-`--plain` mantém a figura imóvel, sem alterar o fluxo da sessão.
+O protótipo da TUI anima um mosquito em ASCII na entrada e durante o processamento simulado.
+`--no-animation` ou `--plain` mantém a figura imóvel.
 
 ### Fluxo da TUI para revisar
 
@@ -494,16 +494,8 @@ o roteiro de revisão, não uma certificação de todos os ambientes remotos.
 - [ ] Testar teclado/SSH em Mac M3 e `tirion-tailscale`; validação local Linux não os substitui.
 - [ ] Aprovar explicitamente antes do Delivery 1.
 
-Fundação visual: graphite/cool-gray, azul mineral para interação e âmbar para
-atenção; IBM Plex Sans/Mono. Tokens semânticos em `packages/design/tokens.css`;
-labels em `apps/web/src/lib/copy.ts` e `content.ts`. Screenshots de referência em
-`apps/web/tests/prototype.spec.ts-snapshots/` são baselines técnicos, não aprovação humana.
-
-**Limites desta revisão:** formulários web simulam mudanças; painéis de gestão da
-TUI são resumos navegáveis, não paridade funcional completa com a web. Pareamento
-é ilustrativo; o manifest mobile não inclui cache offline/service worker. Sessões
-e preferências desaparecem ao recarregar; “salvar padrão” apenas demonstra a ação.
-Modelos/cotas não comprovam entitlement ChatGPT. Nenhum diagnóstico inspeciona o host.
+**Limites desta revisão:** o protótipo web dessa entrega foi substituído pelas telas reais. Os
+painéis de gestão do protótipo da TUI são resumos navegáveis.
 
 ## Verificação
 
@@ -513,7 +505,7 @@ just verify
 ```
 
 `make verify` é o gate canônico; `just verify` delega a ele. A CI executa
-`make verify-web` no Linux (incluindo snapshots) e `make verify-rust` no Linux
+`make verify-web` no Linux e `make verify-rust` no Linux
 e macOS (incluindo PTY). Toolchains vêm de `mise.toml` e `rust-toolchain.toml`;
 instalação JS e verificações Rust usam os lockfiles sem resolução nova.
 
@@ -523,19 +515,9 @@ ou alterar defaults globais. Isso evita que um shim mise ou `RUSTUP_TOOLCHAIN` g
 substitua silenciosamente a versão verificada. Toolchain/componentes ausentes falham
 explicitamente; instale os requisitos separadamente antes do gate.
 
-Os E2E iniciam servidores próprios em loopback nas portas 4173 (preview) e 4174
-(dev), sem reutilizar processos existentes ou escolher outra porta silenciosamente.
-Para rodar junto de outros projetos, configure duas portas livres e distintas:
-
-```sh
-CARAPANA_E2E_PREVIEW_PORT=34173 CARAPANA_E2E_DEV_PORT=34174 mise exec -- make verify
-```
-
-As referências visuais `*-linux.png` preservam as capturas locais; a CI usa
-`CARAPANA_SNAPSHOT_ENV=ubuntu` e as referências `*-ubuntu.png`, capturadas em
-Ubuntu 24.04 e revisadas separadamente devido às diferenças de rasterização
-e fallback de fontes entre distribuições. Não há atualização automática de
-snapshots no gate, máscaras adicionais ou tolerância ampliada.
+Os E2E abrem o build em `127.0.0.1:4173`, com um computador simulado no lugar do servidor. Para rodar
+junto de outros projetos, use `CARAPANA_E2E_PREVIEW_PORT=34173`. O servidor de verdade tem os próprios
+testes em `crates/carapana-web`, com um Claude Code simulado.
 
 O workspace Rust usa `Cargo.toml` e `Cargo.lock` na raiz. Além do protótipo,
 `carapana-protocol` define envelopes versionados, seleções capturadas, eventos,
@@ -546,12 +528,11 @@ Código Rust do workspace proíbe `unsafe` nos crates que herdam seus lints.
 
 A extração da Entrega 1 é gradual: a TUI já consome o roteiro e o resultado
 headless compartilhados, preservando textos e JSON legados. Fila, estado de
-sessão, approvals e temporização ainda pertencem a `App`; o reducer Web ainda
-é próprio. O novo envelope não é transportado por rede nem declara que toda
+sessão, approvals e temporização ainda pertencem a `App`. O novo envelope não é transportado por rede nem declara que toda
 a engine, configuração, confiança ou autorização foi implementada. Seleções
 não concedem permissões; o mock de policy não autoriza ações reais.
 
-O gate inclui format/lint/typecheck/unit/build/e2e web, snapshots desktop/mobile,
+O gate inclui format/lint/typecheck/unit/build/e2e web em desktop e celular,
 format/clippy/test/build Rust, testes CLI headless e interação do binário em PTY
 Unix (requer Python 3 para esse teste). O launcher tem regressão para o contrato
 de template do `mktemp` BSD e encerramento da web na saída da TUI. A simulação do
