@@ -316,16 +316,21 @@ impl<A: Agents> Coordinator<A> {
                 &evidence,
                 stop,
             )?;
+            let (session, result) = match outcome {
+                ExecutorOutcome::Finished { session, summary } => (Some(session), Ok(summary)),
+                ExecutorOutcome::Unavailable { reason, session } => (session, Err(reason)),
+            };
+            // Kept even when the run was cut short, so the next one does not start over.
+            if session.is_some() {
+                task.agent_session = session;
+                self.store.save_progress(&task, now_ms())?;
+            }
             if stop.load(Ordering::Acquire) {
                 return Ok(Outcome::Interrupted);
             }
-            let summary = match outcome {
-                ExecutorOutcome::Finished { session, summary } => {
-                    task.agent_session = Some(session);
-                    self.store.save_progress(&task, now_ms())?;
-                    summary
-                }
-                ExecutorOutcome::Unavailable(reason) => return Ok(Outcome::Paused(reason)),
+            let summary = match result {
+                Ok(summary) => summary,
+                Err(reason) => return Ok(Outcome::Paused(reason)),
             };
 
             let Some(diff) = commit(&task, &worktree, &base)? else {

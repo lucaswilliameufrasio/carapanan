@@ -508,9 +508,7 @@ pub struct Home {
 impl Home {
     /// The operator's own Claude Code.
     pub fn new(data: PathBuf) -> Result<Self, CoordinatorError> {
-        let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
+        let claude = crate::agent::claude_home()
             .ok_or_else(|| CoordinatorError::refused("no home directory"))?;
         Ok(Self {
             data,

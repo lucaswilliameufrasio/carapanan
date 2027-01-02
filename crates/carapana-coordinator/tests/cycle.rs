@@ -170,7 +170,10 @@ impl Agents for Script {
             .borrow_mut()
             .push((prompt.into(), session.map(Into::into)));
         let Some(files) = self.runs.borrow_mut().pop_front() else {
-            return Ok(ExecutorOutcome::Unavailable("limit reached".into()));
+            return Ok(ExecutorOutcome::Unavailable {
+                reason: "limit reached".into(),
+                session: Some("session-0".into()),
+            });
         };
         for (path, content) in files {
             let path = worktree.join(path);
@@ -363,12 +366,20 @@ fn an_unavailable_plan_pauses_and_keeps_the_task_ready() {
     let fixture = Fixture::new();
     let id = fixture.propose("A", CHECK);
     fixture.approve(id);
-    let mut coordinator = fixture.open(Script::new(&[], &[]));
+    let agents = Script::new(&[], &[approved()]);
+    let mut coordinator = fixture.open(agents.clone());
     assert!(matches!(
         coordinator.run_next(&RUNNING).unwrap(),
         Step::Paused { reason, .. } if reason == "limit reached"
     ));
     assert_eq!(coordinator.store().get(id).unwrap().state, TaskState::Ready);
+    // The next run continues what the first one was doing.
+    agents.runs.borrow_mut().push_back(NEW.to_vec());
+    assert_eq!(
+        coordinator.run_next(&RUNNING).unwrap(),
+        finished(id, TaskState::Verified)
+    );
+    assert_eq!(agents.prompts.borrow()[1].1.as_deref(), Some("session-0"));
 }
 
 #[test]

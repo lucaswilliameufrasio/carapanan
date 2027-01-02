@@ -519,20 +519,26 @@ fn tool_output(content: &Value) -> String {
     }
 }
 
-/// What a saved session already said. Claude Code owns that file and may change its format, so a
-/// session that cannot be read has no history and still continues.
-pub fn session_history(claude_home: &Path, session: &str) -> Vec<ChatEvent> {
+/// The file where Claude Code keeps a session, when it exists.
+pub(crate) fn session_file(claude_home: &Path, session: &str) -> Option<PathBuf> {
     let named = !session.is_empty()
         && session
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
-    let Ok(projects) = std::fs::read_dir(claude_home.join("projects")) else {
-        return Vec::new();
-    };
-    let file = projects
+    if !named {
+        return None;
+    }
+    std::fs::read_dir(claude_home.join("projects"))
+        .ok()?
         .flatten()
         .map(|project| project.path().join(format!("{session}.jsonl")))
-        .find(|path| named && path.is_file());
+        .find(|path| path.is_file())
+}
+
+/// What a saved session already said. Claude Code owns that file and may change its format, so a
+/// session that cannot be read has no history and still continues.
+pub fn session_history(claude_home: &Path, session: &str) -> Vec<ChatEvent> {
+    let file = session_file(claude_home, session);
     let Some(text) = file.and_then(|path| std::fs::read_to_string(path).ok()) else {
         return Vec::new();
     };
