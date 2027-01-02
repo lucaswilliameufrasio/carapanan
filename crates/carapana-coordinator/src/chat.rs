@@ -189,21 +189,33 @@ impl Engine {
     }
 }
 
-/// The input of an agent, one JSON message per line.
+/// The input of an agent, one JSON message per line. A thread writes, so an agent that is slow to
+/// read never stops who is reading it.
 #[derive(Clone)]
-pub(crate) struct Input(Arc<Mutex<Option<ChildStdin>>>);
+pub(crate) struct Input(Arc<Mutex<Option<Sender<Vec<u8>>>>>);
 
 impl Input {
     pub(crate) fn write(&self, message: &Value) -> Result<(), CoordinatorError> {
-        let mut input = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(input) = input.as_mut() else {
-            return Err(CoordinatorError::refused("the conversation is closed"));
-        };
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        input.write_all(&line)?;
-        input.flush()?;
-        Ok(())
+        let input = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        input
+            .as_ref()
+            .and_then(|input| input.send(line).ok())
+            .ok_or_else(|| CoordinatorError::refused("the conversation is closed"))
+    }
+
+    fn new(stdin: Option<ChildStdin>) -> Self {
+        let (sender, lines) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            let Some(mut stdin) = stdin else { return };
+            for line in lines {
+                if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self(Arc::new(Mutex::new(Some(sender))))
     }
 }
 
@@ -229,7 +241,7 @@ impl Process {
             .map_err(|error| {
                 CoordinatorError::refused(format!("could not start {program}: {error}"))
             })?;
-        let input = Input(Arc::new(Mutex::new(child.stdin.take())));
+        let input = Input::new(child.stdin.take());
         if let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) {
             let errors = thread::spawn(move || {
                 let mut text = Vec::new();
@@ -258,11 +270,15 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        // Closing its input lets the agent save the session and leave by itself. A writer that is
-        // stuck holds the lock, and ending the process frees it.
-        if let Ok(mut input) = self.input.0.try_lock() {
-            input.take();
-        }
+        // Closing its input lets the agent save the session and leave by itself. If the writer is
+        // stuck, ending the process frees it.
+        let input = self
+            .input
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(input);
         let started = Instant::now();
         while started.elapsed() < CLOSE_TIMEOUT && matches!(self.child.try_wait(), Ok(None)) {
             thread::sleep(Duration::from_millis(20));

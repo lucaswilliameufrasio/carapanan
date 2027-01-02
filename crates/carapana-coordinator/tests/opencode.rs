@@ -52,8 +52,8 @@ for line in sys.stdin:
     elif method == "session/resume":
         say(id=number, result=options())
     elif method == "session/set_config_option":
-        if params["value"] == "recusado":
-            say(id=number, error={"code": 1, "message": "modelo desconhecido"})
+        if params["value"] in ("recusado", "carapana-edit"):
+            say(id=number, error={"code": 1, "message": "desconhecido"})
             continue
         if params["configId"] == "model":
             model = params["value"]
@@ -270,6 +270,45 @@ fn stopping_cancels_what_it_asked_and_unknown_requests_are_refused() {
 }
 
 #[test]
+fn a_refused_mode_closes_the_conversation_and_the_message_does_not_go_out() {
+    let fixture = Fixture::new(None);
+    let mut talk = fixture.open(Opening::default());
+    talk.talk.send("oi");
+    until(&mut talk, 10, |talk| !talk.talk.busy);
+    talk.talk.set_mode(ChatMode::Edit);
+    talk.talk.send("depois");
+    until(&mut talk, 10, |talk| !talk.talk.busy);
+    let notice = said(&talk).pop().unwrap();
+    assert!(notice.starts_with("! O OpenCode fechou."), "{notice}");
+    let sent = fixture.methods();
+    let sent = sent.iter().filter(|method| *method == "session/prompt");
+    assert_eq!(sent.count(), 1);
+}
+
+#[test]
+fn an_old_screen_cannot_answer_the_request_of_a_new_process() {
+    let fixture = Fixture::new(None);
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let mut talk = fixture.open(Opening::default());
+        talk.talk.send("aja");
+        until(&mut talk, 10, |talk| !talk.talk.permissions.is_empty());
+        ids.push(talk.talk.permissions[0].id().to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn a_message_larger_than_the_pipe_arrives_whole() {
+    let fixture = Fixture::new(None);
+    let mut talk = fixture.open(Opening::default());
+    let text = "a".repeat(200_000);
+    talk.talk.send(&text);
+    until(&mut talk, 20, |talk| !talk.talk.busy);
+    assert_eq!(said(&talk).pop().unwrap().len(), "eco: ".len() + text.len());
+}
+
+#[test]
 fn a_saved_conversation_comes_back_once_and_a_refused_model_is_explained() {
     let fixture = Fixture::new(None);
     let mut talk = fixture.open(Opening {
@@ -290,7 +329,7 @@ fn a_saved_conversation_comes_back_once_and_a_refused_model_is_explained() {
     assert!(fixture.methods().contains(&"session/resume".to_owned()));
     talk.talk.set_model("recusado");
     until(&mut talk, 10, |talk| talk.talk.entries.len() == 5);
-    assert_eq!(said(&talk)[4], "! O OpenCode recusou: modelo desconhecido");
+    assert_eq!(said(&talk)[4], "! O OpenCode recusou: desconhecido");
 }
 
 fn project(path: &Path) {

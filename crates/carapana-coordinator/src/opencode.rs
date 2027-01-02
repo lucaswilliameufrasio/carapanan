@@ -17,9 +17,12 @@ use std::{
     process::Command,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
 };
+
+static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// Writing here can run code later without asking, so it is always asked.
 const ALWAYS_ASKED: [&str; 9] = [
@@ -266,10 +269,12 @@ impl OpenCodeChat {
 
     fn choose(&mut self, asked: Asked, value: String) -> Result<(), CoordinatorError> {
         let mut state = lock(&self.state);
+        state.choices.push_back((asked, value));
         if state.ready {
-            state.choose(self.process.input(), asked, &value)
+            // The next message waits until this is accepted.
+            state.ready = false;
+            state.advance(self.process.input())
         } else {
-            state.choices.push_back((asked, value));
             Ok(())
         }
     }
@@ -385,11 +390,11 @@ impl State {
                     error: error.or(stopped),
                 });
             }
-            // Without its session or its mode there is nothing safe to talk to.
-            (Asked::Initialize | Asked::Open, Some(error)) => {
+            // Without its session or its mode there is nothing safe to talk to. It closes, and opening
+            // again asks for the same mode.
+            (Asked::Initialize | Asked::Open | Asked::Mode(_), Some(error)) => {
                 events.push(ChatEvent::Closed(error));
             }
-            (Asked::Mode(_), Some(error)) if !self.ready => events.push(ChatEvent::Closed(error)),
             (_, Some(error)) => {
                 events.push(ChatEvent::Refused(error));
                 self.advance(input)?;
@@ -546,6 +551,11 @@ impl State {
                 output: tool_output(&Value::String(output)),
             });
             self.calls.remove(&id);
+            // It went on without the answer, so nothing waits for it any more.
+            let left = self.permissions.extract_if(|_, request| {
+                request["params"]["toolCall"]["toolCallId"] == id.as_str()
+            });
+            events.extend(left.map(|(id, _)| ChatEvent::PermissionWithdrawn(id)));
         }
         events
     }
@@ -565,7 +575,8 @@ impl State {
         if !asked.is_empty() && asked != name && !detail.contains(asked) {
             detail = format!("{asked}\n{detail}").trim_end().to_owned();
         }
-        let id = format!("opencode-{}", message["id"]);
+        // OpenCode counts from zero in every process, and an old screen must not answer a new request.
+        let id = format!("opencode-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
         let permission = Permission::new(&id, &tool_name(name), &detail);
         self.permissions.insert(id, message.clone());
         vec![ChatEvent::Permission(permission)]
