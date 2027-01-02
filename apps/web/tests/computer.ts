@@ -66,6 +66,7 @@ export async function computer(page: Page): Promise<Computer> {
       events: [{ card: 1, at_ms: Date.now() - HOUR, kind: 'delivered', detail: '' }],
       devices: [{ id: 1, name: 'Meu Linux', paired_at_ms: 1, seen_at_ms: Date.now() }],
       device: 1,
+      tracker: null,
     },
     talk: {
       id: 7,
@@ -137,7 +138,16 @@ export async function computer(page: Page): Promise<Computer> {
     }
     if (request.method() === 'POST') {
       fake.sent.push({ path, body: request.postDataJSON() });
-      return route.fulfill({ json: path === 'talks' ? { id: 7 } : {} });
+      const made = { talks: { id: 7 }, 'tracker/cards': { id: 3 } }[path];
+      return route.fulfill({ json: made ?? {} });
+    }
+    if (path === 'tracker/projects') {
+      return route.fulfill({ json: { projects: [{ id: 'p1', key: 'LOJA', name: 'Loja' }] } });
+    }
+    if (path === 'tracker/issues') {
+      const issue = { number: 12, key: 'LOJA-12', title: 'Salvar o carrinho', card: null };
+      const other = { number: 9, key: 'LOJA-9', title: 'Carrinho vazio', card: 'delivered' };
+      return route.fulfill({ json: { issues: [issue, other] } });
     }
     if (path.startsWith('news/')) {
       const [news] = fake.overview.news as object[];
@@ -155,6 +165,7 @@ export async function computer(page: Page): Promise<Computer> {
           plan: null,
           report: null,
           feedback: null,
+          issue: null,
           files: [],
           ...found,
         },

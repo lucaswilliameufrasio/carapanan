@@ -31,7 +31,8 @@ operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de tr
 - [x] Textos sobre as entregas e marca de "no ar" (PD-76).
 - [x] Abrir uma PR real.
 - [x] Primeiras tarefas no repositório do piloto.
-- [ ] Ler tarefas do tracker e escrever o resultado nele.
+- [x] Trazer uma tarefa do tracker e comentar a entrega (PD-79), com tracker simulado.
+- [ ] Conectar o tracker real e fazer uma entrega completa.
 - [ ] Vídeo de interface como checagem do piloto.
 - [ ] Prova de que a aprovação veio de uma pessoa.
 

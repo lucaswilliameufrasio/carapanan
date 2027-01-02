@@ -1,18 +1,25 @@
 #![cfg(unix)]
 
 use axum::{
-    Router,
+    Form, Json, Router,
     body::{Body, to_bytes},
-    http::{Request, Response, StatusCode, header},
+    http::{HeaderMap, Request, Response, StatusCode, header},
+    response::IntoResponse,
+    routing::{get, post},
 };
 use carapana_coordinator::{Home, NewTask, TaskState};
+use carapana_tracker::{Connection, Tracker, TrackerError, connect};
 use carapana_web::{Options, pairing_link, router};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tower::ServiceExt;
@@ -188,6 +195,7 @@ fn card(site: &Site, key: &str, request: &str) -> i64 {
         readable: Vec::new(),
         publish: false,
         publish_checks: Vec::new(),
+        issue: None,
     };
     site.home.store().unwrap().add(&task, now_ms()).unwrap()
 }
@@ -654,4 +662,277 @@ async fn a_new_link_points_to_an_address_other_devices_reach() {
     assert_eq!(site.call(paired).await.status(), StatusCode::OK);
     let (unpaired, _) = site.post("", "/api/devices/link", json!({})).await;
     assert_eq!(unpaired, StatusCode::UNAUTHORIZED);
+}
+
+/// A tracker and its sign-in server. Each refresh token works once.
+#[derive(Default)]
+struct FakeTracker {
+    renewals: u32,
+    life: u32,
+    comments: BTreeMap<String, String>,
+    /// What happens to the next comment.
+    next: Option<Trouble>,
+}
+
+enum Trouble {
+    SavedWithoutAnswer,
+    Refused,
+}
+
+type Shared = Arc<Mutex<FakeTracker>>;
+
+async fn fake_tracker(life: u32) -> (String, Shared) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let state: Shared = Arc::new(Mutex::new(FakeTracker {
+        life,
+        ..FakeTracker::default()
+    }));
+    let resource = json!({
+        "resource": format!("{base}/mcp"), "authorization_servers": [base.clone()],
+    });
+    let servers = json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+    });
+    let (tokens, tools) = (Arc::clone(&state), Arc::clone(&state));
+    let app = Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(async move || Json(resource.clone())),
+        )
+        .route(
+            "/.well-known/openid-configuration",
+            get(async move || Json(servers.clone())),
+        )
+        .route(
+            "/token",
+            post(async move |headers: HeaderMap, Form(form)| token(&tokens, &headers, &form)),
+        )
+        .route(
+            "/mcp",
+            post(async move |headers: HeaderMap, Json(call)| mcp(&tools, &headers, &call)),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("{base}/mcp"), state)
+}
+
+fn token(
+    state: &Shared,
+    headers: &HeaderMap,
+    form: &BTreeMap<String, String>,
+) -> axum::response::Response {
+    let mut state = state.lock().unwrap();
+    // `carapana:segredo`.
+    assert_eq!(
+        headers[header::AUTHORIZATION],
+        "Basic Y2FyYXBhbmE6c2VncmVkbw=="
+    );
+    assert!(form["resource"].ends_with("/mcp"));
+    let right = match form["grant_type"].as_str() {
+        "authorization_code" => form["code"] == "codigo" && form.contains_key("code_verifier"),
+        _ => form["refresh_token"] == format!("renova-{}", state.renewals),
+    };
+    if !right {
+        let error = Json(json!({ "error": "invalid_grant" }));
+        return (StatusCode::BAD_REQUEST, error).into_response();
+    }
+    state.renewals += 1;
+    Json(json!({
+        "access_token": format!("acesso-{}", state.renewals),
+        "refresh_token": format!("renova-{}", state.renewals),
+        "token_type": "Bearer",
+        "expires_in": state.life,
+    }))
+    .into_response()
+}
+
+fn mcp(state: &Shared, headers: &HeaderMap, call: &Value) -> axum::response::Response {
+    let mut state = state.lock().unwrap();
+    if headers[header::AUTHORIZATION] != format!("Bearer acesso-{}", state.renewals).as_str() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let arguments = &call["params"]["arguments"];
+    let issue = json!({
+        "issue_number": 12, "issue_key": "LOJA-12", "title": "Salvar o carrinho",
+    });
+    let value = match call["params"]["name"].as_str() {
+        None if call["method"] == "notifications/initialized" => {
+            return StatusCode::ACCEPTED.into_response();
+        }
+        None => return Json(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })).into_response(),
+        Some("list_projects") => json!({
+            "projects": [{ "id": "p1", "project_key": "LOJA", "name": "Loja" }],
+            "next_after_project_key": null,
+        }),
+        Some("search_issues") => json!({ "issues": [issue] }),
+        Some("get_issue") => {
+            let mut issue = issue;
+            issue["description"] = json!("O carrinho some ao fechar a página.");
+            issue
+        }
+        Some("add_comment") => {
+            let text = |name: &str| arguments[name].as_str().unwrap().to_owned();
+            let trouble = state.next.take();
+            if matches!(trouble, Some(Trouble::Refused)) {
+                let error = json!({ "code": -32600, "message": "no role" });
+                return Json(json!({ "jsonrpc": "2.0", "id": 2, "error": error })).into_response();
+            }
+            let known = state.comments.entry(text("idempotency_key"));
+            assert_eq!(known.or_insert_with(|| text("body")), &text("body"));
+            if trouble.is_some() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            json!({ "comment_id": "c" })
+        }
+        Some(other) => panic!("{other}"),
+    };
+    let content = json!([{ "type": "text", "text": value.to_string() }]);
+    Json(json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": content } })).into_response()
+}
+
+/// Sign in the way a browser would.
+async fn signed_in(site: &Site, url: &str) {
+    let data = site.home.data.clone();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let connection = Connection {
+        name: "Tracker".into(),
+        url: url.into(),
+        client_id: "carapana".into(),
+        client_secret: "segredo".into(),
+        port,
+    };
+    tokio::task::spawn_blocking(move || {
+        connect(&data, connection, |address| {
+            assert!(address.contains("code_challenge_method=S256"));
+            let state = address.split("state=").nth(1).unwrap();
+            let state = state.split('&').next().unwrap().to_owned();
+            std::thread::spawn(move || {
+                // Another page on this computer cannot finish the sign-in.
+                for (state, expected) in [("outro", "só recebe"), (state.as_str(), "Pronto")] {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    write!(
+                        stream,
+                        "GET /callback?code=codigo&state={state} HTTP/1.1\r\n\r\n"
+                    )
+                    .unwrap();
+                    let mut answer = String::new();
+                    stream.read_to_string(&mut answer).unwrap();
+                    assert!(answer.contains(expected), "{answer}");
+                }
+            });
+        })
+        .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_issue_becomes_a_card_and_its_delivery_one_approved_comment() {
+    let site = site("tracker");
+    let cookie = site.paired().await;
+    card(&site, "modelo", "x");
+    let (status, _) = site
+        .post(
+            &cookie,
+            "/api/tracker/cards",
+            json!({ "from": "p1", "number": 12, "project": "/" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Every token is already old, so every request renews it.
+    let (url, tracker) = fake_tracker(1).await;
+    signed_in(&site, &url).await;
+    let file = site.home.data.join("tracker.json");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let overview = read(site.get(&cookie, "/api/overview").await).await;
+    assert_eq!(overview["tracker"], "Tracker");
+    assert!(!overview.to_string().contains("acesso-"));
+    let projects = read(site.get(&cookie, "/api/tracker/projects").await).await;
+    assert_eq!(projects["projects"][0]["key"], "LOJA");
+
+    let wanted = json!({ "from": "p1", "number": 12, "project": site.folder.join("projeto") });
+    let (status, made) = site
+        .post(&cookie, "/api/tracker/cards", wanted.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["id"].as_i64().unwrap();
+    let (_, again) = site.post(&cookie, "/api/tracker/cards", wanted).await;
+    assert_eq!(again["id"], id);
+    let task = site.home.store().unwrap().get(id).unwrap();
+    assert_eq!(task.state, TaskState::Proposed);
+    assert_eq!(task.spec.request, "O carrinho some ao fechar a página.");
+    assert_eq!(task.spec.checks, ["make check"]);
+    let found = "/api/tracker/issues?project=p1&query=carrinho";
+    let found = read(site.get(&cookie, found).await).await;
+    assert_eq!(found["issues"][0]["card"], "proposed");
+
+    let comment = format!("/api/cards/{id}/comment");
+    let text = json!({ "text": "Entregue: salva\u{200b} o carrinho" });
+    let (early, _) = site.post(&cookie, &comment, text.clone()).await;
+    assert_eq!(early, StatusCode::CONFLICT);
+    let from = [TaskState::Proposed];
+    let mut store = site.home.store().unwrap();
+    store
+        .transition(id, &from, TaskState::Delivered, "x", now_ms())
+        .unwrap();
+    let shown = async || {
+        let card = read(site.get(&cookie, &format!("/api/cards/{id}")).await).await;
+        card["issue"]["comment"].clone()
+    };
+    assert_eq!(shown().await["text"], "Entregue: Salvar o carrinho");
+
+    // A refusal wrote nothing, so another text is accepted.
+    tracker.lock().unwrap().next = Some(Trouble::Refused);
+    let other = json!({ "text": "Outro texto" });
+    let (refused, _) = site.post(&cookie, &comment, other.clone()).await;
+    assert_eq!(refused, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(shown().await["unknown"], false);
+
+    // Without an answer the text stays, and trying again does not write it twice.
+    tracker.lock().unwrap().next = Some(Trouble::SavedWithoutAnswer);
+    let (lost, _) = site.post(&cookie, &comment, text.clone()).await;
+    assert_eq!(lost, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(shown().await["unknown"], true);
+    let (changed, _) = site.post(&cookie, &comment, other).await;
+    assert_eq!(changed, StatusCode::CONFLICT);
+    let kept = json!({ "text": shown().await["text"] });
+    assert_ne!(kept, text);
+    let (sent, answer) = site.post(&cookie, &comment, kept).await;
+    assert_eq!(sent, StatusCode::OK, "{answer}");
+    assert!(shown().await["sent_at_ms"].is_i64());
+    let (twice, _) = site.post(&cookie, &comment, text).await;
+    assert_eq!(twice, StatusCode::CONFLICT);
+    let comments = tracker.lock().unwrap().comments.clone();
+    assert_eq!(
+        comments.values().collect::<Vec<_>>(),
+        ["Entregue: salva\u{200b} o carrinho"]
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_that_ended_says_how_to_connect_again() {
+    let site = site("tracker-ended");
+    let (url, tracker) = fake_tracker(1).await;
+    signed_in(&site, &url).await;
+    // The refresh token was used somewhere else.
+    tracker.lock().unwrap().renewals = 9;
+    let data = site.home.data.clone();
+    let result =
+        tokio::task::spawn_blocking(move || Tracker::open(&data).unwrap().unwrap().projects())
+            .await
+            .unwrap();
+    assert!(matches!(result, Err(TrackerError::SignIn)), "{result:?}");
+    assert!(Tracker::disconnect(&site.home.data).unwrap());
+    assert!(Tracker::open(&site.home.data).unwrap().is_none());
 }

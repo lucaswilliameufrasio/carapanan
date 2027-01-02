@@ -374,3 +374,50 @@ test('a check that only passed when repeated says so', async ({ page }) => {
   await page.setViewportSize({ width: 667, height: 320 });
   await fits(page, 'checks');
 });
+
+test('a tracker issue becomes a card, and its comment leaves only after it is read', async ({
+  page,
+}) => {
+  const fake = await computer(page);
+  fake.overview.tracker = 'Tracker';
+  await page.goto('/cards');
+  await page.getByRole('button', { name: 'Novo pedido' }).click();
+  await page.getByRole('button', { name: 'Trazer uma tarefa do Tracker' }).click();
+  await page.getByLabel('Palavras do título').fill('carrinho');
+  await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+  await expect(page.getByRole('button', { name: /LOJA-9.*Entregue/ })).toBeVisible();
+  for (const [width, height] of [...SIZES.slice(1), SIZES[1]]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.getByLabel('Palavras do título')).toHaveValue('carrinho');
+    await fits(page, `tracker ${width}x${height}`);
+  }
+  await page.getByRole('button', { name: 'LOJA-12 · Salvar o carrinho' }).click();
+  await expect(page).toHaveURL(/cards\/3$/);
+  const project = '/casa/loja';
+  expect(fake.sent).toEqual([{ path: 'tracker/cards', body: { from: 'p1', number: 12, project } }]);
+
+  const comment = { text: 'Entregue: carrinho', sent_at_ms: null as number | null, unknown: false };
+  const issue = { key: 'LOJA-12', tracker: 'Tracker', comment };
+  fake.overview.cards = [card(1, 'delivered', { issue })];
+  await page.goto('/cards/1');
+  await page.getByLabel('Texto').fill('Entregue: o carrinho fica salvo');
+  comment.unknown = true;
+  fake.failure = { status: 422, body: { error: 'refused', message: 'Sem confirmação.' } };
+  await page.getByRole('button', { name: 'Publicar comentário' }).click();
+  await expect(page.getByText('Sem confirmação.')).toBeVisible();
+  // The card could not be read again either, so the text is still here.
+  await expect(page.getByLabel('Texto')).toHaveValue('Entregue: o carrinho fica salvo');
+  fake.failure = null;
+  fake.sent = [];
+  comment.text = 'Entregue: o carrinho fica salvo';
+  await page.reload();
+  await expect(page.getByLabel('Texto')).not.toBeEditable();
+  await page.getByRole('button', { name: 'Tentar de novo' }).click();
+  await expect
+    .poll(() => fake.sent)
+    .toEqual([{ path: 'cards/1/comment', body: { text: 'Entregue: o carrinho fica salvo' } }]);
+  comment.unknown = false;
+  comment.sent_at_ms = Date.now();
+  await page.reload();
+  await expect(page.getByText('Publicado no Tracker')).toBeVisible();
+});

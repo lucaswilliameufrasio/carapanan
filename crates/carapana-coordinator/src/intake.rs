@@ -4,7 +4,7 @@ use crate::{
     git::git,
     role::{Role, Stage},
     runner::{now_ms, private_directory},
-    store::{NewTask, Store, Task, TaskState},
+    store::{Issue, NewTask, Store, Task, TaskState},
 };
 use std::{
     fs,
@@ -67,6 +67,61 @@ pub fn ask(
     record(store, role, proposal?, like, key, evidence)
 }
 
+/// Propose the task of an issue, with the setup and checks of the latest task of `repository`. An
+/// issue that already has an open task answers with that one.
+pub fn import_issue(
+    store: &mut Store,
+    repository: &Path,
+    source: &str,
+    issue: Issue,
+    title: &str,
+    description: &str,
+    now_ms: i64,
+) -> Result<i64, CoordinatorError> {
+    let tasks = store.list()?;
+    let same: Vec<&Task> = tasks
+        .iter()
+        .filter(|task| {
+            task.spec.issue.as_ref().is_some_and(|known| {
+                (&known.tracker, &known.project, known.number)
+                    == (&issue.tracker, &issue.project, issue.number)
+            })
+        })
+        .collect();
+    if let Some(open) = same
+        .iter()
+        .find(|task| !matches!(task.state, TaskState::Delivered | TaskState::Cancelled))
+    {
+        return Ok(open.id);
+    }
+    let like = tasks
+        .iter()
+        .rev()
+        .find(|task| task.spec.repository == repository)
+        .ok_or_else(|| {
+            CoordinatorError::refused("the project has no task that says how to check it")
+        })?;
+    let request = if description.trim().is_empty() {
+        title
+    } else {
+        description
+    };
+    check_message(&format!("{title}\n{request}"))?;
+    let external_key = match same.len() {
+        0 => issue.key.clone(),
+        earlier => format!("{}#{}", issue.key, earlier + 1),
+    };
+    let spec = NewTask {
+        source: source.to_owned(),
+        external_key,
+        title: title.to_owned(),
+        request: request.to_owned(),
+        issue: Some(issue),
+        ..like.spec.clone()
+    };
+    store.add(&spec, now_ms)
+}
+
 pub(crate) fn check_message(message: &str) -> Result<(), CoordinatorError> {
     if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
         return Err(CoordinatorError::refused(
@@ -103,6 +158,7 @@ fn record(
             external_key: format!("{key}-{}", index + 1),
             title: card.title,
             request: card.request,
+            issue: None,
             ..like.clone()
         };
         tasks.push(store.add(&spec, key)?);
@@ -176,6 +232,12 @@ mod tests {
             readable: vec![],
             publish: false,
             publish_checks: vec![],
+            issue: Some(Issue {
+                tracker: "https://tracker.invalid/mcp".into(),
+                project: "p".into(),
+                number: 1,
+                key: "APP-1".into(),
+            }),
         };
         let role = Role {
             id: "po".into(),
@@ -201,6 +263,7 @@ mod tests {
             assert_eq!(task.state, TaskState::Proposed);
             assert_eq!(task.spec.checks, like.checks);
             assert_eq!(task.spec.source, "po");
+            assert_eq!(task.spec.issue, None);
         }
         assert!(directory.join("reply.md").exists());
         assert!(record(&mut store, &role, proposal(6), &like, 8, directory.clone()).is_err());

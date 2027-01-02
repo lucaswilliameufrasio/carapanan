@@ -11,6 +11,7 @@ mod evidence;
 mod hub;
 mod page;
 mod shown;
+mod tracker;
 
 pub use access::{Access, pairing_link};
 

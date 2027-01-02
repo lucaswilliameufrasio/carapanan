@@ -76,6 +76,7 @@ impl Fixture {
                     readable: vec![],
                     publish: false,
                     publish_checks: vec![],
+                    issue: None,
                 },
                 1,
             )

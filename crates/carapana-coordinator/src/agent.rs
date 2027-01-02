@@ -547,7 +547,7 @@ fn random_marker() -> Result<String, CoordinatorError> {
 }
 
 /// A random UUID, the only form Claude Code accepts.
-fn random_session() -> Result<String, CoordinatorError> {
+pub(crate) fn random_session() -> Result<String, CoordinatorError> {
     let mut bytes = random_bytes::<16>()?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;

@@ -1833,3 +1833,21 @@ PD-65 sem o daemon, que ainda não conversa com o Claude Code.
 - A mudança pode ser a causa da instabilidade. Por isso o revisor recebe o registro da falha.
 - Limites: uma checagem que falha de verdade demora o dobro. Arquivos ignorados pelo Git e provas da
   primeira vez continuam lá na segunda, então ela não começa do zero.
+
+## PD-79 — Uma tarefa do tracker vira card, e a entrega volta como comentário aprovado
+
+**Data:** 2 de janeiro de 2027
+
+**Status:** aprovado pelo operador.
+
+- O operador busca a tarefa na página e escolhe. Ela vira um card proposto, com as checagens do último
+  card do projeto. Uma tarefa que já tem card aberto leva a ele.
+- Depois da entrega, o Carapanã sugere um comentário com o resumo e a PR. O operador lê, muda e
+  publica. Nada sai sozinho. O Carapanã não muda status nem cria tarefas no tracker.
+- O comentário é guardado antes de sair, com uma chave que o tracker aceita uma vez só. Sem
+  confirmação, a única opção é repetir o mesmo texto, que não sai duas vezes.
+- O Carapanã tem o próprio cliente OAuth e entra como o operador, pelo navegador do computador. O
+  segredo e os tokens ficam em `tracker.json`, que só o operador lê. A página nunca os recebe.
+- O endereço do tracker fica no card. Ao conectar outro, um card antigo não comenta no lugar errado.
+- Limites: um tracker por vez, o texto do tracker entra no pedido e pode ir para a PR, e quem apaga o
+  login no computador não encerra a sessão no servidor.

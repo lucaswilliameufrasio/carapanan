@@ -1,0 +1,16 @@
+[package]
+name = "carapana-tracker"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Reads issues from a work tracker and comments on them, over MCP with OAuth"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Its HTTP client is the one used for every request.
+oauth2 = { version = "=5.0.0", features = ["reqwest-blocking"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"

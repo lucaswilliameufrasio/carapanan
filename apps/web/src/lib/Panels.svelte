@@ -9,6 +9,7 @@
   import type { IconName } from './Icon.svelte';
   import Modal from './Modal.svelte';
   import Option from './Option.svelte';
+  import TrackerIssues from './TrackerIssues.svelte';
   import type { Engine } from './talk.ts';
   import { ENGINES, folderName, plain, STAGES } from './words.ts';
 
@@ -230,6 +231,13 @@
 {:else if app.panel === 'request'}
   <Modal title="Novo pedido" {close}>
     {#if withCards.length}
+      {#if app.data.tracker}
+        <Option
+          icon="Inbox"
+          label="Trazer uma tarefa do {app.data.tracker}"
+          onclick={() => (app.panel = 'tracker')}
+        />
+      {/if}
       <form onsubmit={request}>
         <label>
           Projeto<select bind:value={folder}>
@@ -271,5 +279,9 @@
         </code>, que diz como preparar e checar o projeto. Os próximos copiam dele.
       </p>
     {/if}
+  </Modal>
+{:else if app.panel === 'tracker'}
+  <Modal title="Trazer do {app.data.tracker}" {close}>
+    <TrackerIssues projects={withCards} />
   </Modal>
 {/if}

@@ -8,6 +8,7 @@ members = [
     "crates/carapana-coordinator",
     "crates/carapana-cli",
     "crates/carapana-web",
+    "crates/carapana-tracker",
     "crates/carapana-tools",
     "crates/carapana-openai",
     "prototypes/terminal",
