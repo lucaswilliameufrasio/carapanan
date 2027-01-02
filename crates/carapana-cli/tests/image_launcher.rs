@@ -50,6 +50,13 @@ fn runtime_specs(program: &str) -> Vec<RuntimeFileSpec> {
         .into_iter()
         .find(|path| Path::new(path).exists())
         .unwrap();
+    // Ubuntu 26.04 links its default coreutils to more libraries; its GNU ones still need only libc.
+    let gnu = program.replacen("/usr/bin/", "/usr/bin/gnu", 1);
+    let program = if Path::new(&gnu).exists() {
+        gnu.as_str()
+    } else {
+        program
+    };
     let mut specs = Vec::new();
     for (source, target, role) in [
         (program, "/runtime/bin/program", RuntimeFileRole::Executable),
