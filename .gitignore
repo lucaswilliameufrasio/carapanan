@@ -7,3 +7,16 @@ playwright-report/
 test-results/
 coverage/
 .DS_Store
+__pycache__/
+
+# Local configuration and session databases may contain secrets or user data.
+.env
+.env.*
+!.env.example
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Agent session transcripts dumped at the repo root. They are not product docs.
+# docs/benchmarks/session-list-replay-*.md stays tracked.
+/session-*.md

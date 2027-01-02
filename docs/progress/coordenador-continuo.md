@@ -1,0 +1,49 @@
+# Tarefa: primeira versão do coordenador contínuo
+
+- ID: coordenador-continuo
+- Responsável: agente desta execução; operador para o piloto
+- Atualizado: 2027-01-01, revisão 8
+- Estado: parcial
+- Checkout: `feat/coordenador-continuo`, a partir de `c1a3617`
+
+## Objetivo e limites
+
+Executar uma tarefa aprovada com agentes externos, verificar, guardar evidências e parar para o
+operador. Fora: merge automático, várias tarefas ao mesmo tempo, leitura de trackers.
+
+## Checklist e progresso
+
+- [x] Proposta aprovada e decisões PD-66, PD-67 e PD-68 registradas.
+- [x] Crate `carapana-coordinator` e comandos `carapanan work`.
+- [x] Teste real com Claude Code e um revisor de outra família em repositório descartável.
+- [x] Agentes em documentos editáveis (PD-69), com testador que usa o programa.
+- [x] Teste real de tela: o testador abriu o navegador, guardou prints em três tamanhos e aprovou.
+- [x] Tech lead que planeja, acompanha falhas e pode parar a tarefa.
+- [x] Product owner e suporte que propõem tarefas (PD-70), testados com relatos fictícios.
+- [x] Checagens na base antes da execução, para achar ambiente quebrado sem gastar cota.
+- [x] Chat no terminal com o Claude Code (PD-71), testado com o programa real.
+- [x] Web e celular com dados reais e pareamento (PD-72), testados com o programa real.
+- [ ] Chat com OpenCode.
+- [ ] Editar agentes pela web.
+- [ ] Escala de agentes por card.
+- [x] Abrir uma PR real.
+- [x] Primeiras tarefas no repositório do piloto.
+- [ ] Ler tarefas do tracker e escrever o resultado nele.
+- [ ] Vídeo de interface como checagem do piloto.
+- [ ] Prova de que a aprovação veio de uma pessoa.
+
+## Decisões e referências
+
+- O agente não faz commit: a sandbox do Claude Code não escreve no `.git` do repositório.
+- `opencode run` executa comandos sem perguntar. O revisor usa `--standalone` com tudo negado.
+- Hooks, configurações e MCPs do repositório não são carregados pelo executor.
+- A documentação do Claude Code avisa que a sandbox de Bash não é uma fronteira de segurança.
+  Usar só em repositório confiável.
+
+## Evidências e validação
+
+- `crates/carapana-coordinator/tests/cycle.rs` cobre o ciclo com Git e isolamento reais.
+
+## Bloqueios e próxima ação
+
+Teste do operador no celular. Depois, OpenCode no chat e escala de agentes por card.

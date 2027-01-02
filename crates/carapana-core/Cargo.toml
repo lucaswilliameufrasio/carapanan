@@ -10,4 +10,5 @@ workspace = true
 
 [dependencies]
 carapana-protocol = { path = "../carapana-protocol" }
-tracing = "=0.1.41"
+futures-core = "=0.3.34"
+tracing = "=0.1.44"

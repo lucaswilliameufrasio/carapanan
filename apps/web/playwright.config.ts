@@ -1,27 +1,21 @@
 import { defineConfig, devices } from '@playwright/test';
+import { serverConfig } from './server-config';
+
+const { port } = serverConfig({ PORT: process.env.CARAPANA_E2E_PREVIEW_PORT }, 4173);
+const url = `http://127.0.0.1:${port}`;
+
 export default defineConfig({
   testDir: './tests',
   fullyParallel: true,
   workers: 2,
-  snapshotPathTemplate: `{testDir}/{testFilePath}-snapshots/{arg}-{projectName}-${process.env.CARAPANA_SNAPSHOT_ENV ?? '{platform}'}{ext}`,
-  use: { baseURL: 'http://127.0.0.1:4173', trace: 'retain-on-failure' },
+  use: { baseURL: url, trace: 'retain-on-failure' },
   projects: [
-    { name: 'desktop', testMatch: 'prototype.spec.ts', use: { ...devices['Desktop Chrome'] } },
-    { name: 'mobile', testMatch: 'prototype.spec.ts', use: { ...devices['Pixel 7'] } },
-    {
-      name: 'dev',
-      // These tests exercise one shared dev server and its source watcher.
-      workers: 1,
-      testMatch: 'dev.spec.ts',
-      use: { ...devices['Desktop Chrome'], baseURL: 'http://127.0.0.1:4174' },
-    },
+    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
+    { name: 'mobile', use: { ...devices['Pixel 7'] } },
   ],
-  webServer: [
-    {
-      command: 'pnpm preview --port 4173',
-      url: 'http://127.0.0.1:4173',
-      reuseExistingServer: false,
-    },
-    { command: 'pnpm dev --port 4174', url: 'http://127.0.0.1:4174', reuseExistingServer: false },
-  ],
+  webServer: {
+    command: `pnpm preview --host 127.0.0.1 --port ${port} --strictPort`,
+    url,
+    reuseExistingServer: false,
+  },
 });

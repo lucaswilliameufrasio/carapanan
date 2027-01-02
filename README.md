@@ -1,20 +1,161 @@
 # Carapanã
 
-Local-first, model-agnostic coding-agent harness, com implementação principal em Rust.
+Você pede, um time de agentes de código faz no seu computador e guarda as provas. Você acompanha,
+conversa e decide pelo navegador, pelo celular ou pelo terminal.
 
-## Planejamento
+<p>
+  <img src="docs/images/decisoes.png" alt="Tela Precisa de você, com uma proposta para aprovar, uma pergunta de um agente e a atividade recente" width="640">
+  <img src="docs/images/conversa.png" alt="Conversa no celular em que o agente mostra a mudança e espera a permissão" width="200">
+</p>
+
+_Telas do aplicativo com dados fictícios._
+
+## Para que serve
+
+- Escrever um pedido em português e receber cards prontos para aprovar.
+- Deixar um agente corrigindo um erro enquanto você faz outra coisa.
+- Responder a uma pergunta ou permitir um comando pelo celular.
+- Conferir o que mudou, as checagens e as capturas antes de fazer o merge.
+
+## O que resolve
+
+Quem usa agentes de código acaba tomando conta de várias abas: uma parou numa pergunta, outra diz
+que terminou sem ter testado. O Carapanã junta tudo em **Precisa de você**, passa cada entrega por
+checagens isoladas, revisão de outro modelo e um teste de uso, e só então chama você.
+
+## Por que esse nome
+
+Carapanã é como se chama o pernilongo na Amazônia. Ele é pequeno e insiste até conseguir, como os
+agentes, que têm nomes da mesma família: Muriçoca, Mutuca, Maruim.
+
+## Estado atual
+
+Piloto no Linux, com o Claude Code no seu plano. Ainda não há instalador nem versão publicada.
+O merge é sempre seu. OpenCode na conversa, leitura de trackers e um agente próprio ainda não existem.
 
 - [Plano de desenvolvimento](docs/development-plan.md)
-- [Decisões de produto e comportamento — revisão de 4 de outubro de 2026](docs/product-decisions.md)
+- [Decisões de produto](docs/product-decisions.md)
+- [Progresso das tarefas em andamento](docs/progress/README.md)
 
-**Estado atual:** Delivery 0 em revisão: web/mobile e CLI/TUI com 21 cenários
-compartilhados e estado apenas em memória. Sem runtime, daemon, banco, conexão com
-providers/MCP ou execução de tarefas. Delivery 1 depende de aprovação explícita.
+## Use no navegador e no celular
+
+```sh
+pnpm install && pnpm build
+carapanan web serve --assets apps/web/build
+```
+
+O comando mostra um link que pareia o navegador. Ele funciona uma vez, por dez minutos.
+
+Para o celular, escute no endereço do Tailscale do computador. Ninguém fora da sua rede chega nele:
+
+```sh
+carapanan web serve --assets apps/web/build --listen 100.64.0.10:7979
+carapanan web pair --origin http://100.64.0.10:7979
+```
+
+- Um aparelho pareado faz o mesmo que você. Veja e revogue em **Dispositivos** ou com
+  `carapanan web devices` e `carapanan web revoke ID`.
+- Com `tailscale serve`, acrescente `--origin https://seu-computador.ts.net` para usar HTTPS.
+- Sem conexão, a tela mantém o que já tinha e não envia nada depois por conta própria.
+- **Novo pedido** só aceita projeto que já tem um card, porque copia dele as checagens. Os agentes
+  e as configurações do Claude Code ainda se editam no computador.
+- As conversas abertas fecham com o servidor. Elas ficam salvas e reabrem de onde pararam.
+
+## Converse no terminal
+
+Uma conversa com o Claude Code, no seu plano, com fila de mensagens e aprovação de cada ação:
+
+```sh
+carapanan chat                       # nesta pasta
+carapanan chat --agent dona-zuzu     # com um dos seus agentes
+carapanan chat --continue            # volta à última conversa desta pasta
+carapanan chat --card 12             # com o agente que fez o card 12
+```
+
+```text
+> O total.py soma errado. Corrija.
+
+  ✓ Read /loja/total.py
+  … Edit /loja/total.py
+┌ Permitir Edit? ────────────────────────────┐
+│    /loja/total.py                          │
+│    -     return a - b                      │
+│    +     return a + b                      │
+│  1. Permitir uma vez                       │
+│  2. Negar                                  │
+└────────────────────────────────────────────┘
+Aguardando você · Perguntar · claude-haiku-5-5 · plano 15% em 5h, 17% na semana
+```
+
+- Com o agente ocupado, Enter põe a mensagem na fila. `/agora` interrompe e envia já. Esc para.
+- `/card` entrega a conversa à Dona Zuzu, que propõe cards. O projeto precisa já ter um card.
+- `/` lista os comandos, os do Claude Code também. `/ajuda` mostra as teclas.
+- Shift+Tab troca entre Planejar, Perguntar e Editar.
+
+## Coordenador
+
+Entrega uma tarefa aprovada a um time de agentes, roda as checagens isoladas e guarda um relatório
+com as provas. O merge é seu.
+
+| Agente     | Papel                                                                     | Onde roda                                |
+| ---------- | ------------------------------------------------------------------------- | ---------------------------------------- |
+| Dona Zuzu  | Product owner. Transforma ideia em cards.                                 | Claude Code, só leitura                  |
+| Pernilongo | Suporte. Junta relatos, acha a causa e rascunha a resposta.               | Claude Code, só leitura                  |
+| Muriçoca   | Tech lead. Zumbe no ouvido até o card andar: planeja, confere e destrava. | Claude Code, só leitura                  |
+| Mutuca     | Executa. Não larga até resolver.                                          | Claude Code, em worktree própria         |
+| Maruim     | Revisa. Pequeno, passa por qualquer brecha.                               | Modelo de outra família, sem ferramentas |
+| Antenor    | Testa. Antena ligada, usa o programa e guarda provas.                     | Claude Code, em outra sessão             |
+
+Cada agente é um documento Markdown em uma pasta que `carapanan work agents` mostra. Edite o papel,
+apague o arquivo para tirar o agente ou crie outro:
+
+```md
+---
+name: Pium
+stage: test
+---
+
+Meça se a tela ficou mais lenta do que antes.
+```
+
+Dona Zuzu e Pernilongo só trabalham quando você chama. Eles propõem cards, e nada começa sem o seu ok:
+
+```sh
+carapanan work ask dona-zuzu --like 1 "quero saber o que fazer no dia"
+carapanan work ask pernilongo --like 1 --file relatos.md
+```
+
+`--like` copia o repositório e as checagens de uma tarefa que já existe.
+
+`stage` é `intake`, `lead`, `build`, `review` ou `test`. É preciso ter exatamente um `build` e no máximo um
+`lead`; os outros são opcionais, e todos precisam aprovar. `carapanan work agents --restore` traz de
+volta os padrões que faltam. Um `review` precisa de `model: PROVEDOR/MODELO`, de família
+diferente do Claude. A mudança vale a partir da próxima tarefa. O relatório avisa quando não houve
+revisão ou teste.
+
+Precisa de Linux, `git`, `bwrap`, `claude` com login feito em `claude auth login` e `opencode`.
+
+```sh
+carapanan work add --repo ~/projetos/loja --key LOJA-12 --title "Corrigir total" \
+  --request pedido.md --check "make test"
+carapanan work approve 1
+carapanan work run --worktrees ~/worktrees --follow
+carapanan work list
+carapanan work report --days 7
+```
+
+- Uma checagem pode deixar vídeos, prints e medições em `$CARAPANA_EVIDENCE`.
+- `--setup` prepara a worktree com rede; `--check` roda sem rede. Os dois veem uma home vazia.
+- `--pull-request` envia a branch e abre a PR depois da verificação.
+- Falha volta ao mesmo agente até três vezes. Depois, ou se o login ou a cota acabar, ele para.
+- Mudança em configuração de agente ou de CI sempre espera você.
+- As aprovações vêm do terminal ou de um aparelho pareado; elas não provam que foi uma pessoa.
 
 ## Experimentar
 
-Para desenvolver este protótipo: Node compatível com Vite 8, pnpm **12.9.1** e
-Rust **1.98.1** (versões em `mise.toml`). Isso não define dependências do usuário
+Para desenvolver: Node **26.14.0**, pnpm **12.26.0** e
+Rust **1.100.1**, os três em `mise.toml`. O helper Cargo lê o mesmo Rust em
+`rust-toolchain.toml` e não muda o default do `rustup`. Isso não define dependências do usuário
 final: o produto distribuído deverá funcionar sem instalar Node/Rust.
 
 ```sh
@@ -22,64 +163,18 @@ pnpm install
 make dev
 ```
 
-`make dev` inicia web e TUI juntos. Ao sair da TUI, encerra a web. O caminho dos
+`make dev` inicia a web e o protótipo da TUI juntos. Ao sair da TUI, encerra a web. O caminho dos
 logs web é exibido antes da TUI abrir. Para iniciar somente uma interface, use
 `pnpm dev` ou `cargo run --manifest-path prototypes/terminal/Cargo.toml -- --plain`.
 
-Para testar no celular, exponha a web na rede explicitamente:
+A web precisa de um `carapanan web serve` aberto. `pnpm dev` e `pnpm preview` repassam `/api` para
+`http://127.0.0.1:7979`; `CARAPANA_API` troca esse endereço. Abra o link de pareamento trocando a
+porta pela do `pnpm dev`. Sem variáveis, dev usa `127.0.0.1:5173` e preview usa `127.0.0.1:4173`.
+`HOST` e `PORT` mudam os dois. Porta ocupada é erro, sem troca silenciosa. Para o celular, use o
+build servido pelo `carapanan web serve`, não o servidor de desenvolvimento.
 
-```sh
-HOST=0.0.0.0 PORT=5180 make dev
-# Ou somente a web:
-HOST=0.0.0.0 PORT=5180 pnpm dev
-```
-
-Abra `http://IP-DO-MAC:5180` no celular, no mesmo Wi-Fi; no Mac,
-`ipconfig getifaddr en0` mostra o IP dessa interface. Via SSH, use o IP da máquina
-remota ou o endereço Tailscale, com os dois dispositivos conectados.
-`0.0.0.0` é o endereço de escuta, não o endereço para navegar. Libere a porta no
-firewall se necessário; use apenas redes confiáveis, pois o protótipo não tem autenticação.
-Sem variáveis (ou com valores vazios), dev usa `127.0.0.1:5173`; preview usa
-`127.0.0.1:4173`. `HOST` e `PORT` também valem para
-`pnpm --filter @carapana/web preview`. A porta deve estar entre 1 e 65535;
-se estiver ocupada, o servidor falha em vez de mudar de porta silenciosamente.
-
-Web abre na sessão atual; mobile abre em **Precisa de você**. Use o seletor
-**Cenário de revisão** para explorar approvals, recuperação, offline, cota,
-conflitos, segredos, recursos e demais fixtures. Tema acompanha o sistema com
-override. pt-BR completo; inglês ainda parcial, com fallback explícito.
-
-### Interface e identidade
-
-Web/mobile: a busca encontra sessões, telas e abas, ignora acentos e oferece
-↑/↓ + Enter, estado sem resultados e acesso por toque no cabeçalho.
-Todos os seletores (incluindo tema, cenários, configurações e edição da fila/perfis)
-abrem uma lista legível em dialog centralizado,
-com seleção marcada, navegação por teclado e foco devolvido ao fechar.
-As telas de gestão usam a largura disponível; em telas estreitas, ações quebram
-para a próxima linha sem comprimir os nomes. Avisos não cobrem o composer.
-Scrollbars seguem o tema com trilho neutro e puxador azul-acinzentado; rolagem
-nativa por toque, teclado e mouse permanece. Alto contraste usa as cores do sistema.
-
-Em **Recursos**, experimente políticas adaptativa/manual, limites livres de memória
-e paralelismo, e prévias de máquinas/pressão simuladas. Os tetos nunca aumentam sozinhos;
-a fórmula é ilustrativa, não um scheduler nem benchmark.
-Em **Providers → Adicionar provider**, escolha uma integração mapeada ou um endpoint
-custom com protocolo, referência fictícia (`cred:demo`), modelos, capacidades e variantes.
-Os modelos entram nos pickers e na fila com confirmação de compartilhamento entre providers.
-Cadastros e limites permanecem ao navegar, mas recarregar a página restaura os exemplos.
-Nenhum login, cofre de credenciais, chamada de inferência ou processo real é acionado.
-
-Modos têm cores próprias: Planejar violeta, Perguntar azul, Auto verde-água e
-Yolo coral. Low/default/high mudam a intensidade, mantendo o nome visível.
-A cor da execução e das mensagens na fila segue a seleção capturada, não a
-seleção da próxima mensagem. Âmbar continua reservado a atenção/aprovação.
-
-Marca web e favicon são vetores originais de um mosquito/pernilongo, o inseto
-conhecido como carapanã na Amazônia ([referência](https://portalamazonia.com/amazonia/portal-amazonia-responde-quanto-tempo-vive-um-carapana/)).
-O ASCII fica **somente na TUI**, à esquerda do nome: anima as asas na entrada
-(até 4 segundos) e durante o processamento simulado. `--no-animation` ou
-`--plain` mantém a figura imóvel, sem alterar o fluxo da sessão.
+O protótipo da TUI anima um mosquito em ASCII na entrada e durante o processamento simulado.
+`--no-animation` ou `--plain` mantém a figura imóvel.
 
 ### Fluxo da TUI para revisar
 
@@ -143,6 +238,113 @@ cargo run --manifest-path prototypes/terminal/Cargo.toml -- run --scenario appro
 Códigos ilustrativos: `0` conclusão, `2` pausa/erro, `3` validação incompleta,
 `4` aprovação necessária. `doctor`, `info`, `config` e `sessions` também são mocks.
 
+### CLI/TUI real do daemon (Delivery 2, Unix)
+
+Para consultar a referência local de testes sem daemon ou execução de comandos:
+
+```sh
+carapanan skills list
+carapanan skills show testing
+carapanan skills show maintainability
+carapanan skills match --topic integration --topic smoke
+```
+
+Ela é uma referência manual, não é carregada automaticamente no contexto do agente e não executa
+checks nem concede autorização. O matcher manual reconhece apenas tópicos exatos de teste e
+maintainability fornecidos pelo operador; não interpreta tarefas ou lê arquivos. Matcher automático e demais skills do plano
+ainda não estão implementados.
+
+O binário `carapanan` é separado do protótipo `carapana-prototype`. Inicie o daemon
+explicitamente em um terminal:
+
+```sh
+cargo run -p carapanan-cli -- daemon
+```
+
+Em outro terminal, use o daemon já iniciado. Os comandos do cliente não iniciam o daemon
+automaticamente:
+
+```sh
+cargo run -p carapanan-cli -- create --workspace .
+cargo run -p carapanan-cli -- queue <session-id> < /caminho/privado/da-entrada.json
+cargo run -p carapanan-cli -- hibernate <session-id>
+cargo run -p carapanan-cli -- wake <session-id>
+cargo run -p carapanan-cli -- sessions --json
+cargo run -p carapanan-cli -- attention
+cargo run -p carapanan-cli -- show <session-id> --json
+cargo run -p carapanan-cli -- show <session-id> --events-after <cursor> --json
+cargo run -p carapanan-cli -- review-workspace <session-id> --json
+cargo run -p carapanan-cli -- acknowledge-recovery-path <session-id> <path> --confirm
+cargo run -p carapanan-cli -- resume-recovered <session-id>
+cargo run -p carapanan-cli -- resume-recovered <session-id> --confirm
+cargo run -p carapanan-cli -- tui
+```
+
+O smoke test do provider ChatGPT está disponível somente na CLI; UI web e TUI ainda não iniciam
+autenticação nem inferência. `sign-in` abre o fluxo oficial, `models` lista o catálogo remoto e
+`smoke-test` envia somente um prompt sintético fixo, sem contexto de sessão/workspace ou tools:
+
+```sh
+cargo run -p carapanan-cli -- chatgpt sign-in
+cargo run -p carapanan-cli -- chatgpt accounts
+cargo run -p carapanan-cli -- chatgpt models --client-id <ID>
+cargo run -p carapanan-cli -- chatgpt smoke-test --client-id <ID> --model <MODELO> --confirm-remote
+```
+
+`create` exige que o operador escolha a raiz. A raiz absoluta é enviada somente como input
+ao socket Unix privado; não aparece na resposta nem nos logs. Para enfileirar uma mensagem,
+`queue <session-id>` lê um objeto JSON de stdin, sem aceitar a mensagem em argv:
+
+```json
+{
+  "text": "mensagem do operador",
+  "selection": {
+    "profile": "perfil escolhido",
+    "work": "plan",
+    "autonomy": "ask",
+    "provider": "provider escolhido",
+    "model": "modelo escolhido",
+    "variant": "variante escolhida"
+  }
+}
+```
+
+Todos os campos da seleção são explícitos; ela é apenas dado persistido, não autorização
+nem prova de que o provider está disponível. Sessões novas ficam pausadas, e mensagens
+enfileiradas não iniciam processamento. `show --json` revela o texto da fila quando pedido
+explicitamente. O texto fica persistido localmente; esta fase não detecta segredos nem o
+envia a um provider, então não cole credenciais. O limite por mensagem é 8 KiB para permanecer
+dentro do limite de frame IPC mesmo quando caracteres de controle precisam ser escapados no JSON.
+
+`hibernate` só aceita sessão pausada, sem mensagem ativa nem recovery pendente. A ação é
+explícita e registra somente o estado; não libera working set/cache/processos. `wake` sempre
+volta para `paused`, preservando a fila sem iniciar trabalho.
+
+A TUI inspeciona sessões; no detalhe, `h` hiberna uma sessão pausada ociosa e `w` acorda
+uma hibernada para `paused`, sem iniciar a fila nem alterar processos/recursos. No overview,
+`c` abre a criação de sessão com o caminho mascarado; no detalhe, `m` abre um composer que
+coleta texto e todos os campos de seleção explicitamente. `Ctrl+J` insere nova linha; uma
+confirmação enfileira sem iniciar trabalho. Os campos provider/model são somente metadata.
+Para recovery, `v` revalida os
+paths observados; `[`/`]` seleciona um path; `a` abre confirmação para reconhecer
+`changed`, `missing` ou `too_large`; `R` mostra uma revisão fresca e abre a confirmação
+final de retomada. `y` confirma e `n`/Esc cancela. `e` consulta eventos, `n` busca a
+próxima página limitada, `r` atualiza detalhes, Esc volta e `q` sai. O relatório expõe
+somente paths relativos + status; não inclui conteúdo, digest ou metadata bruta. Status
+`unsafe`, `unreadable`, `unavailable` ou identidade de raiz alterada bloqueiam retomada.
+Retomar preserva o trabalho interrompido, mas não inicia provider ou tools. SIGINT/SIGTERM
+encerram o daemon. A interface web/mobile acima permanece um protótipo com fixtures e não
+acessa esses dados reais.
+
+A fundação agora inclui uma primitive interna de supervisão Unix: executável absoluto, argv sem
+shell, ambiente/stdio isolados, process group próprio e guardian que encerra o grupo por TERM
+(800 ms) e KILL; EOF do daemon também inicia cleanup. `KeepRunning` é um detach explícito.
+Essa primitive não está conectada à fila, a pedidos IPC, nem a comandos CLI/TUI; ainda não há
+execução de provider, tools ou tarefas. Descendentes que se desanexam do process group e falha
+forçada do próprio guardian permanecem fora da garantia; detalhes em PD-19.
+
+O protocolo IPC atual é v3; mantenha CLI e daemon na mesma versão.
+
 Logs locais JSON são opcionais e ficam desligados por padrão. Para habilitá-los,
 defina `CARAPANA_LOG_DIR=/caminho/privado`; os arquivos rodam diariamente e são
 limitados aos sete mais recentes. `RUST_LOG=carapana=debug` ajusta o filtro.
@@ -200,6 +402,83 @@ capturadas em PTY e inspecionadas visualmente, incluindo sessão vazia, aprovaç
 fila e resultado. Capturas reconstruídas de células de terminal não equivalem a
 screenshot nativo do Mac nem a aprovação humana de UX.
 
+### Diagnóstico sintético de sandbox Linux
+
+```sh
+cargo run -p carapanan-cli -- sandbox-probe
+# Gate local que exige enforcement real, não somente falha fechada:
+CARAPANA_REQUIRE_BUBBLEWRAP=1 cargo test -p carapana-sandbox -p carapanan-cli --locked
+```
+
+Requer `/usr/bin/bwrap` não setuid, root-owned e não gravável por grupo/outros,
+`/usr/bin/python3` e suporte efetivo a namespaces não privilegiados. Não instala nem
+reconfigura o host. O diagnóstico usa somente um workspace temporário sintético
+read-only, tmpfs de 1 MiB e listener loopback local para testar o isolamento de rede;
+não envia tráfego remoto, monta HOME/repo real, lê credenciais ou acessa o daemon.
+Verifica namespaces de usuário/PID/rede, `no_new_privs`, capacidades e proibição de
+escrita fora do scratch. Stdout/stderr têm limite de 4 KiB cada e deadline de cinco
+segundos. Conteúdo de falhas não é repassado ao terminal.
+
+Falha/indisponibilidade retorna erro, sem elevação nem fallback sem sandbox. macOS
+retorna unsupported. Testes comuns aceitam a indisponibilidade segura do backend;
+não significam enforcement confirmado nesse runner. O gate opt-in acima exige a
+prova positiva. Sucesso comprova somente esse fixture: **não habilita tools/comandos
+do usuário**, não substitui gates de segredos/aprovação/confinamento e não demonstra
+um executor de produção ou sandbox completo (seccomp, quotas gerais e cancelamento
+de comandos arbitrários ainda não estão implementados).
+
+### Gate opt-in de preparação de cgroup v2
+
+O backend em desenvolvimento exige um diretório **de teste**, previamente delegado
+ao usuário, em cgroupfs v2. O pai precisa ser um domínio normal e já ter `memory`
+e `pids` habilitados no `cgroup.subtree_control`. A aplicação não instala, delega,
+eleva privilégios, habilita controladores ou move processos automaticamente.
+
+Após o operador definir `CARAPANA_TEST_CGROUP_PARENT` para esse pai explícito:
+
+```sh
+CARAPANA_REQUIRE_CGROUP=1 cargo test -p carapana-sandbox \
+  should_prepare_a_real_empty_scope_only_when_a_test_parent_is_explicitly_supplied --locked
+```
+
+O teste cria somente um filho vazio de nome gerado, aplica/revalida limites e remove
+somente esse filho. Não o execute contra diretórios de outras tarefas. Sem a variável
+do pai, o gate obrigatório falha; testes comuns não mutam cgroups e não comprovam
+preparação real nem enforcement. Preparar um grupo vazio também não comprova limites
+sobre processos: o launcher continua bloqueado até handshake de admissão, testes de
+saturação e supervisão/cancelamento. macOS retorna unsupported.
+
+Para executar a prova isolada quando não há pai de teste permanente, o operador pode
+optar explicitamente por `TMPDIR=/var/tmp bash scripts/test-delegated-cgroup.sh`.
+O fixture exige Linux não-root e systemd de usuário com `DelegateSubgroup`: cria
+uma unidade transitória própria com `Delegate=memory pids`, coloca o runner em
+subgrupo, confirma a identidade da unidade e habilita controladores somente nela.
+Não usa sudo nem modifica outras unidades/configurações persistentes. Ao terminar,
+o manager e o trap encerram/coletam somente a unidade de nome único dessa execução.
+Isso é ferramenta opt-in de teste, não dependência ou descoberta automática do produto.
+
+Além da criação/readback/remoção, a suíte opt-in agora comprova limites de PIDs e
+memória com scripts sintéticos finitos, bloqueados por stdin até admissão no grupo.
+O teste exige evento `pids.events:max` e OOM kill no cgroup; o orçamento máximo da
+tentativa de alocação sintética é 128 MiB, com cgroup de 32 MiB e swap desativado.
+Não há fork ilimitado nem execução de código do workspace. Essa prova não substitui
+o handshake/lifecycle de um launcher de produção nem comprova limite de CPU/I/O.
+
+A lease de cgroup agora permite uma admissão de `Child` próprio, sob precondição de
+gate confiável antes de exec/fork. Não aceita PID arbitrário nem reaproveita a lease.
+Término usa `cgroup.kill` por descritor e espera o grupo esvaziar com prazo limitado,
+inclusive para descendentes que fizeram `setsid`. O supervisor continua responsável
+por recolher seu filho e manter staging enquanto houver consumidores. Drop só tenta
+matar grupos com admissão iniciada por essa lease; nunca adota um grupo alheio.
+
+O harness opt-in roda também os testes Linux de `captured_cgroup`: o guardian espera
+admissão antes do exec, confirma membership real e usa um kill switch por descritor
+para cleanup mesmo com perda do controller/descendente após `setsid`. Stderr do
+guardian é reservado ao controle; o target recebe um pipe separado. Admit sem
+migração, reuse e OOM não podem iniciar fallback fora do grupo. Isso não constitui
+isolamento de filesystem/rede: o launcher ainda deve esconder cgroupfs e vincular
+runtime/mounts/limites à aprovação, antes de executar conteúdo não confiável.
+
 ### Revisão do Delivery 0
 
 **Conjunto aprovado pelo responsável pelo produto em 6 de outubro de 2026.**
@@ -215,16 +494,8 @@ o roteiro de revisão, não uma certificação de todos os ambientes remotos.
 - [ ] Testar teclado/SSH em Mac M3 e `tirion-tailscale`; validação local Linux não os substitui.
 - [ ] Aprovar explicitamente antes do Delivery 1.
 
-Fundação visual: graphite/cool-gray, azul mineral para interação e âmbar para
-atenção; IBM Plex Sans/Mono. Tokens semânticos em `packages/design/tokens.css`;
-labels em `apps/web/src/lib/copy.ts` e `content.ts`. Screenshots de referência em
-`apps/web/tests/prototype.spec.ts-snapshots/` são baselines técnicos, não aprovação humana.
-
-**Limites desta revisão:** formulários web simulam mudanças; painéis de gestão da
-TUI são resumos navegáveis, não paridade funcional completa com a web. Pareamento
-é ilustrativo; o manifest mobile não inclui cache offline/service worker. Sessões
-e preferências desaparecem ao recarregar; “salvar padrão” apenas demonstra a ação.
-Modelos/cotas não comprovam entitlement ChatGPT. Nenhum diagnóstico inspeciona o host.
+**Limites desta revisão:** o protótipo web dessa entrega foi substituído pelas telas reais. Os
+painéis de gestão do protótipo da TUI são resumos navegáveis.
 
 ## Verificação
 
@@ -234,15 +505,19 @@ just verify
 ```
 
 `make verify` é o gate canônico; `just verify` delega a ele. A CI executa
-`make verify-web` no Linux (incluindo snapshots) e `make verify-rust` no Linux
+`make verify-web` no Linux e `make verify-rust` no Linux
 e macOS (incluindo PTY). Toolchains vêm de `mise.toml` e `rust-toolchain.toml`;
 instalação JS e verificações Rust usam os lockfiles sem resolução nova.
 
-As referências visuais `*-linux.png` preservam as capturas locais; a CI usa
-`CARAPANA_SNAPSHOT_ENV=ubuntu` e as referências `*-ubuntu.png`, capturadas em
-Ubuntu 24.04 e revisadas separadamente devido às diferenças de rasterização
-e fallback de fontes entre distribuições. Não há atualização automática de
-snapshots no gate, máscaras adicionais ou tolerância ampliada.
+O gate Rust e a campanha delegada usam `scripts/rust-toolchain-command.sh`, que executa
+`rustup run` com a versão numérica de `rust-toolchain.toml`, sem instalar toolchains
+ou alterar defaults globais. Isso evita que um shim mise ou `RUSTUP_TOOLCHAIN` global
+substitua silenciosamente a versão verificada. Toolchain/componentes ausentes falham
+explicitamente; instale os requisitos separadamente antes do gate.
+
+Os E2E abrem o build em `127.0.0.1:4173`, com um computador simulado no lugar do servidor. Para rodar
+junto de outros projetos, use `CARAPANA_E2E_PREVIEW_PORT=34173`. O servidor de verdade tem os próprios
+testes em `crates/carapana-web`, com um Claude Code simulado.
 
 O workspace Rust usa `Cargo.toml` e `Cargo.lock` na raiz. Além do protótipo,
 `carapana-protocol` define envelopes versionados, seleções capturadas, eventos,
@@ -253,12 +528,11 @@ Código Rust do workspace proíbe `unsafe` nos crates que herdam seus lints.
 
 A extração da Entrega 1 é gradual: a TUI já consome o roteiro e o resultado
 headless compartilhados, preservando textos e JSON legados. Fila, estado de
-sessão, approvals e temporização ainda pertencem a `App`; o reducer Web ainda
-é próprio. O novo envelope não é transportado por rede nem declara que toda
+sessão, approvals e temporização ainda pertencem a `App`. O novo envelope não é transportado por rede nem declara que toda
 a engine, configuração, confiança ou autorização foi implementada. Seleções
 não concedem permissões; o mock de policy não autoriza ações reais.
 
-O gate inclui format/lint/typecheck/unit/build/e2e web, snapshots desktop/mobile,
+O gate inclui format/lint/typecheck/unit/build/e2e web em desktop e celular,
 format/clippy/test/build Rust, testes CLI headless e interação do binário em PTY
 Unix (requer Python 3 para esse teste). O launcher tem regressão para o contrato
 de template do `mktemp` BSD e encerramento da web na saída da TUI. A simulação do

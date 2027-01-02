@@ -104,6 +104,9 @@ pub struct AuthorizationGrant {
     source: AuthorizationSource,
     expires_at: u64,
     consumed: bool,
+    expired: bool,
+    clock_invalid: bool,
+    observed_time: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +117,7 @@ pub enum GrantError {
     WrongResource,
     WrongTask,
     AlreadyConsumed,
+    ClockRegressed,
 }
 
 impl AuthorizationGrant {
@@ -138,6 +142,9 @@ impl AuthorizationGrant {
             source: AuthorizationSource::OperatorApproval,
             expires_at,
             consumed: false,
+            expired: false,
+            clock_invalid: false,
+            observed_time: now,
         })
     }
 
@@ -168,7 +175,9 @@ impl AuthorizationGrant {
     /// Validates an exact action/resource/task match and consumes `Once` after success.
     /// `CurrentTask` grants remain valid only for the bound task and until expiry. A mismatch
     /// never consumes the grant. Grants are intentionally not cloneable, so a `Once` grant
-    /// cannot be duplicated through this API.
+    /// cannot be duplicated through this API. Observed expiry and clock regression close the
+    /// grant permanently; callers must still supply a trusted monotonic clock and authenticate
+    /// the originating operator decision.
     pub fn authorize(
         &mut self,
         action: Action,
@@ -176,8 +185,12 @@ impl AuthorizationGrant {
         task: &TaskId,
         now: u64,
     ) -> Result<(), GrantError> {
-        if now >= self.expires_at {
+        if self.expired || now >= self.expires_at {
+            self.expired = true;
             return Err(GrantError::Expired);
+        }
+        if self.clock_invalid {
+            return Err(GrantError::ClockRegressed);
         }
         if action != self.action {
             return Err(GrantError::WrongAction);
@@ -191,6 +204,11 @@ impl AuthorizationGrant {
         if self.scope == AuthorizationScope::Once && self.consumed {
             return Err(GrantError::AlreadyConsumed);
         }
+        if now < self.observed_time {
+            self.clock_invalid = true;
+            return Err(GrantError::ClockRegressed);
+        }
+        self.observed_time = now;
         if self.scope == AuthorizationScope::Once {
             self.consumed = true;
         }
@@ -210,6 +228,104 @@ mod tests {
             ResourceId::new("workspace:alpha/file:src/main.rs").unwrap(),
             TaskId::new("task-17").unwrap(),
         )
+    }
+
+    #[test]
+    fn task_grant_does_not_reactivate_after_observed_expiry_or_clock_regression() {
+        let (resource, task) = ids();
+        let mut expired = AuthorizationGrant::approved_by_operator(
+            Action::ReadResource,
+            resource.clone(),
+            task.clone(),
+            AuthorizationScope::CurrentTask,
+            30,
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            expired.authorize(Action::ReadResource, &resource, &task, 30),
+            Err(GrantError::Expired)
+        );
+        assert!(
+            expired
+                .authorize(Action::ReadResource, &resource, &task, 20)
+                .is_err()
+        );
+
+        let mut regressed = AuthorizationGrant::approved_by_operator(
+            Action::ReadResource,
+            resource.clone(),
+            task.clone(),
+            AuthorizationScope::CurrentTask,
+            30,
+            10,
+        )
+        .unwrap();
+        assert!(
+            regressed
+                .authorize(Action::ReadResource, &resource, &task, 20)
+                .is_ok()
+        );
+        assert!(
+            regressed
+                .authorize(Action::ReadResource, &resource, &task, 19)
+                .is_err()
+        );
+        assert!(
+            regressed
+                .authorize(Action::ReadResource, &resource, &task, 21)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn grant_rejects_time_before_creation_without_reactivating() {
+        let (resource, task) = ids();
+        let mut grant = AuthorizationGrant::approved_by_operator(
+            Action::ReadResource,
+            resource.clone(),
+            task.clone(),
+            AuthorizationScope::Once,
+            30,
+            10,
+        )
+        .unwrap();
+        assert!(
+            grant
+                .authorize(Action::ReadResource, &resource, &task, 9)
+                .is_err()
+        );
+        assert!(
+            grant
+                .authorize(Action::ReadResource, &resource, &task, 11)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn grant_scope_mismatch_does_not_advance_clock_or_consume_grant() {
+        let (resource, task) = ids();
+        let mut grant = AuthorizationGrant::approved_by_operator(
+            Action::ReadResource,
+            resource.clone(),
+            task.clone(),
+            AuthorizationScope::Once,
+            30,
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            grant.authorize(Action::RunCommand, &resource, &task, 25),
+            Err(GrantError::WrongAction)
+        );
+        assert_eq!(
+            grant.authorize(Action::ReadResource, &resource, &task, 10),
+            Ok(())
+        );
+        assert_eq!(
+            grant.authorize(Action::ReadResource, &resource, &task, 10),
+            Err(GrantError::AlreadyConsumed)
+        );
     }
 
     #[test]
